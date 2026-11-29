@@ -216,12 +216,69 @@ class ReceivingSession:
                     self.state = SessionState.RECEIVING_ITEM
                     return self._prompt_current_item()
 
-            elif analysis["is_negative"] or analysis["received_qty"] is not None:
+            elif analysis["is_negative"] or analysis["received_qty"] is not None or analysis.get("damaged_explicit"):
                 # User is correcting the item count directly
                 if analysis["received_qty"] is not None:
-                    # Direct correction
-                    self.state = SessionState.RECEIVING_ITEM
-                    return self.process_utterance(transcript, known_suppliers, active_pos)
+                    # Direct replacement of received (and damaged if specified, else preserve prior damaged if only received changed)
+                    curr_item = self.order_items[self.current_item_index]
+                    expected_qty = curr_item["expected_qty"]
+                    unit = curr_item["unit"]
+                    received = analysis["received_qty"]
+                    damaged = analysis["damaged_qty"] if analysis.get("damaged_explicit") else (
+                        self.pending_item_verification["damaged_qty"] if self.pending_item_verification else 0.0
+                    )
+                    missing = max(0.0, expected_qty - received)
+                    accepted = max(0.0, received - damaged)
+                    self.pending_item_verification = {
+                        "item_name": curr_item["item_name"],
+                        "received_qty": received,
+                        "damaged_qty": damaged,
+                        "missing_qty": missing,
+                        "accepted_qty": accepted,
+                        "unit": unit,
+                    }
+                    prompt = (
+                        f"திருத்தப்பட்டது — {curr_item['item_name']}: {received:g} பெறப்பட்டது, {damaged:g} சேதம், {missing:g} வரவில்லை. சரியா?"
+                        if self.language.startswith("ta") else
+                        f"Updated {curr_item['item_name']}: Received {received:g}, Damaged {damaged:g}, Missing {missing:g}. Is this correct?"
+                    )
+                    return {
+                        "state": self.state.value,
+                        "prompt": prompt,
+                        "session": self.to_dict(),
+                        "pending_item": self.pending_item_verification,
+                        "action": "CONFIRM",
+                    }
+                elif analysis.get("damaged_explicit") and self.pending_item_verification:
+                    # Damage-only contextual correction e.g. "5 damage illa, 3 damage"
+                    curr_item = self.order_items[self.current_item_index]
+                    expected_qty = curr_item["expected_qty"]
+                    unit = curr_item["unit"]
+                    received = self.pending_item_verification["received_qty"]
+                    damaged = analysis["damaged_qty"]
+                    if damaged > received:
+                        prompt = (
+                            f"சேதம் ({damaged:g}) பெறப்பட்ட அளவை ({received:g}) விட அதிகமாக உள்ளது. சரியான அளவை மீண்டும் கூறவும்."
+                            if self.language.startswith("ta") else
+                            f"Damaged ({damaged:g}) cannot exceed received ({received:g}). Please repeat."
+                        )
+                        return {"state": self.state.value, "prompt": prompt, "session": self.to_dict(), "action": "CONFIRM", "needs_clarification": True}
+                    missing = max(0.0, expected_qty - received)
+                    accepted = max(0.0, received - damaged)
+                    self.pending_item_verification["damaged_qty"] = damaged
+                    self.pending_item_verification["accepted_qty"] = accepted
+                    prompt = (
+                        f"திருத்தப்பட்டது — {curr_item['item_name']}: {received:g} பெறப்பட்டது, {damaged:g} சேதம், {missing:g} வரவில்லை. சரியா?"
+                        if self.language.startswith("ta") else
+                        f"Updated {curr_item['item_name']}: Received {received:g}, Damaged {damaged:g}, Missing {missing:g}. Is this correct?"
+                    )
+                    return {
+                        "state": self.state.value,
+                        "prompt": prompt,
+                        "session": self.to_dict(),
+                        "pending_item": self.pending_item_verification,
+                        "action": "CONFIRM",
+                    }
                 else:
                     # Ask to repeat count
                     self.state = SessionState.RECEIVING_ITEM

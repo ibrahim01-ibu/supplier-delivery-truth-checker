@@ -10,8 +10,9 @@ Receiving warehouse staff can speak naturally in **Tamil (தமிழ்)**, **
 
 1. **Voice-First Operation**:
    - Hands-free spoken workflow: Identifies suppliers, guides line-item inspection, clarifies quantities, asks confirmation, and creates GRN reports without typing.
-   - Dual-mode speech recognition: In-browser high-speed Web Speech API (`ta-IN` / `en-IN`) backed by local deterministic Tamil numeral and Tanglish parser.
-   - Natural speech synthesis feedback via Web SpeechSynthesis.
+   - **Primary Multilingual ASR (Optional)**: Sarvam AI **Saaras v4** (`model="saaras:v4"`, `mode="codemix"`, `language_code="unknown"`) via backend `POST /api/receiving/audio` with VAD-segmented `MediaRecorder` uploads and dynamic warehouse keyterms.
+   - **Automatic Fallback ASR**: Browser Web Speech API (`ta-IN` / `en-IN`) + accessible text fallback when `SARVAM_API_KEY` is not set or offline.
+   - Natural speech synthesis feedback via Web SpeechSynthesis with automatic mic pause during TTS playback.
 
 2. **Deterministic Calculations & Zero AI Hallucination**:
    - All arithmetic, shortage calculation, damage deduction, item pricing, and Debit Note amounts are computed with deterministic Python code.
@@ -34,6 +35,14 @@ Receiving warehouse staff can speak naturally in **Tamil (தமிழ்)**, **
 - Docker & Docker Compose (optional for containerized deployment)
 
 ### 1. Local Python Setup
+
+Copy `.env.example` to `.env` if you want to enable optional Sarvam Saaras v4 code-mixed ASR (application starts and works without any API keys using the Web Speech fallback):
+
+```bash
+cd supplier-delivery-truth-checker
+cp .env.example .env
+# Optional: set SARVAM_API_KEY=<your-key> in .env or environment
+```
 
 ```bash
 cd supplier-delivery-truth-checker

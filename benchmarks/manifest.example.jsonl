@@ -1,0 +1,3 @@
+{"audio_path": "benchmarks/recordings/spk1_01.wav", "speaker": "spk1", "noise_level": "quiet", "ground_truth": "50 bag வந்திருக்கு, அதுல 5 damage.", "expected": {"received_qty": 50, "damaged_qty": 5, "unit": "bag", "intent": "REPORT_QUANTITIES"}}
+{"audio_path": "benchmarks/recordings/spk1_02.wav", "speaker": "spk1", "noise_level": "warehouse", "ground_truth": "45 illa, 48", "expected": {"received_qty": 48, "is_correction": true, "intent": "CORRECTION"}}
+{"audio_path": "benchmarks/recordings/spk2_01.wav", "speaker": "spk2", "noise_level": "warehouse", "ground_truth": "Invoiceல 60 இருக்கு, POல 50 தான்.", "expected": {"invoiced_qty": 60, "po_qty": 50, "invoice_overbilled_qty": 10, "intent": "REPORT_VARIANCE"}}

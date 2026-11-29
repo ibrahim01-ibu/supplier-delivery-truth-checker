@@ -14,7 +14,10 @@ truth_checker.db
 .env*
 !.env.example
 
-# Temporary screenshots & test artifacts
+# Temporary screenshots, recordings & test artifacts
 *.png
 *.mp4
+*.wav
+*.webm
+benchmarks/recordings/
 unslop-story/

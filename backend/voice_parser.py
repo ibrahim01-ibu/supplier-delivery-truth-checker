@@ -383,10 +383,13 @@ def extract_spoken_quantities(transcript: str) -> Dict[str, Any]:
     received_qty: Optional[float] = None
     good_qty: Optional[float] = None
     damaged_qty: float = 0.0
+    damaged_explicit: bool = False
     missing_qty: float = 0.0
     po_qty: Optional[float] = None
     invoiced_qty: Optional[float] = None
     unlabeled_nums: List[float] = []
+    rejected_nums: List[float] = []
+    neg_markers = {"illa", "illai", "ille", "இல்லை", "இல்ல", "thappu", "தவறு", "wrong", "not", "no"}
 
     for val, s_idx, e_idx in spans:
         # Ignore numbers that are actually part of PO-101 / INV-8821 identifiers
@@ -396,9 +399,16 @@ def extract_spoken_quantities(transcript: str) -> Dict[str, Any]:
             if not any(k in tokens for k in RECEIVED_KEYWORDS | DAMAGE_KEYWORDS | MISSING_KEYWORDS | {"தான்", "இருக்கு"}):
                 continue
 
+        # Check if this number (or number + unit/damage word) is negated right after: e.g. "45 illa, 48" or "5 damage illa, 3 damage"
+        lookahead = tokens[e_idx + 1:min(len(tokens), e_idx + 3)]
+        if any(t in neg_markers for t in lookahead):
+            rejected_nums.append(val)
+            continue
+
         role = _classify_number_role(tokens, s_idx, e_idx)
         if role == "damaged":
             damaged_qty = val
+            damaged_explicit = True
         elif role == "missing":
             missing_qty = val
         elif role == "good":
@@ -415,6 +425,8 @@ def extract_spoken_quantities(transcript: str) -> Dict[str, Any]:
                 received_qty = val
         else:
             unlabeled_nums.append(val)
+
+    is_correction = bool(rejected_nums) or (is_negative and (received_qty is not None or damaged_explicit))
 
     # Handle "X good, Y damage" -> total received = X + Y
     if received_qty is None and good_qty is not None:
@@ -435,8 +447,8 @@ def extract_spoken_quantities(transcript: str) -> Dict[str, Any]:
             clarification_reason = "ambiguous_multiple_numbers"
 
     # If only damaged_qty was spoken (e.g. "5 damaged" without received total),
-    # do NOT silently assume received_qty = 5 unless expected is 5 — flag for clarification!
-    if received_qty is None and damaged_qty > 0 and not is_negative:
+    # do NOT silently assume received_qty = 5 — flag for clarification unless this is a damage-only correction!
+    if received_qty is None and damaged_qty > 0 and not is_negative and not is_correction:
         needs_clarification = True
         clarification_reason = "missing_received_total_with_damage"
 
@@ -452,28 +464,47 @@ def extract_spoken_quantities(transcript: str) -> Dict[str, Any]:
 
     # Confidence scoring
     confidence = 0.0
-    if is_affirmative or is_negative:
+    if is_correction:
+        confidence = 0.90
+        intent = "CORRECTION"
+    elif is_affirmative:
         confidence = 0.92
+        intent = "CONFIRM"
+    elif is_negative:
+        confidence = 0.92
+        intent = "DENY"
     elif po_qty is not None and invoiced_qty is not None:
         confidence = 0.90
+        intent = "REPORT_VARIANCE"
     elif received_qty is not None and not needs_clarification:
         confidence = 0.95 if (unit is not None or any(t in RECEIVED_KEYWORDS for t in tokens)) else 0.85
+        intent = "REPORT_QUANTITIES"
+    elif po_ref_match or inv_ref_match:
+        confidence = 0.85
+        intent = "REFERENCE"
     elif needs_clarification:
         confidence = 0.35
+        intent = "CLARIFICATION_NEEDED"
+    else:
+        intent = "UNCLEAR"
 
     return {
         "received_qty": received_qty,
         "good_qty": good_qty,
         "damaged_qty": damaged_qty,
+        "damaged_explicit": damaged_explicit,
         "missing_qty": missing_qty,
         "po_qty": po_qty,
         "invoiced_qty": invoiced_qty,
         "invoice_overbilled_qty": invoice_overbilled_qty,
+        "rejected_qty": rejected_nums[0] if rejected_nums else None,
         "unit": unit,
         "po_ref": f"PO-{po_ref_match.group(1).upper()}" if po_ref_match else None,
         "invoice_ref": f"INV-{inv_ref_match.group(1).upper()}" if inv_ref_match else None,
         "is_affirmative": is_affirmative,
         "is_negative": is_negative,
+        "is_correction": is_correction,
+        "intent": intent,
         "confidence": confidence,
         "needs_clarification": needs_clarification,
         "clarification_reason": clarification_reason,

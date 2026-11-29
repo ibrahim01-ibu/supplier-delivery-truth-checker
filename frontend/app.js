@@ -11,6 +11,24 @@ let isRecognitionActive = false;
 let speechRecognition = null;
 let currentGRNId = null;
 
+// ASR & Audio Pipeline State
+let activeAsrEngine = "web_speech"; // "sarvam" or "web_speech"
+let sarvamConfigured = false;
+let isSystemSpeaking = false;
+let mediaStream = null;
+let audioContext = null;
+let analyserNode = null;
+let vadTimerId = null;
+let mediaRecorder = null;
+let recordedChunks = [];
+let isRecordingUtterance = false;
+let speechStartedAt = 0;
+let lastSpeechAt = 0;
+let sequenceCounter = 0;
+const audioUploadQueue = [];
+let isUploadingAudio = false;
+let vadPaused = false;
+
 // DOM Elements
 const micBtn = document.getElementById("mic-btn");
 const micStatusDot = document.getElementById("mic-status-dot");
@@ -39,6 +57,10 @@ const reconciliationBadgeEl = document.getElementById("reconciliation-badge");
 const voiceHudCardEl = document.getElementById("voice-hud-card");
 const btnStartSession = document.getElementById("btn-start-session");
 const btnViewGRN = document.getElementById("btn-view-grn");
+const asrEngineBadgeEl = document.getElementById("asr-engine-badge");
+const btnToggleText = document.getElementById("btn-toggle-text");
+const textFallbackRowEl = document.getElementById("text-fallback-row");
+const fallbackTextInputEl = document.getElementById("fallback-text-input");
 
 function setVoiceState(stateKey, labelText) {
   if (voiceHudCardEl) {
@@ -83,8 +105,26 @@ const btnRefreshGRNs = document.getElementById("btn-refresh-grns");
 // ----------------- Initialization -----------------
 
 document.addEventListener("DOMContentLoaded", () => {
+  initAsrStatus();
   initSpeechRecognition();
   loadGRNHistory();
+
+  if (btnToggleText && textFallbackRowEl) {
+    btnToggleText.addEventListener("click", () => {
+      textFallbackRowEl.classList.toggle("hidden");
+      if (!textFallbackRowEl.classList.contains("hidden") && fallbackTextInputEl) {
+        fallbackTextInputEl.focus();
+      }
+    });
+    textFallbackRowEl.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const val = fallbackTextInputEl.value.trim();
+      if (!val) return;
+      fallbackTextInputEl.value = "";
+      liveTranscriptEl.textContent = `"${val}"`;
+      await handleSpokenInput(val, "text_fallback");
+    });
+  }
 
   langSelectEl.addEventListener("change", (e) => {
     currentLanguage = e.target.value;
@@ -192,44 +232,323 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
+// ----------------- ASR Engine Status & Coordination -----------------
+
+async function initAsrStatus() {
+  try {
+    const res = await fetch("/api/asr/status");
+    if (!res.ok) throw new Error("ASR status check failed");
+    const status = await res.json();
+    sarvamConfigured = Boolean(status.sarvam_configured);
+    activeAsrEngine = sarvamConfigured ? "sarvam" : "web_speech";
+    if (asrEngineBadgeEl) {
+      if (sarvamConfigured) {
+        asrEngineBadgeEl.textContent = `ASR: Sarvam ${status.model} (${status.mode})`;
+        asrEngineBadgeEl.classList.remove("is-fallback");
+      } else {
+        asrEngineBadgeEl.textContent = "Fallback: Web Speech";
+        asrEngineBadgeEl.classList.add("is-fallback");
+      }
+    }
+  } catch (err) {
+    console.warn("Could not fetch ASR status, using Web Speech fallback:", err);
+    sarvamConfigured = false;
+    activeAsrEngine = "web_speech";
+    if (asrEngineBadgeEl) {
+      asrEngineBadgeEl.textContent = "Fallback: Web Speech";
+      asrEngineBadgeEl.classList.add("is-fallback");
+    }
+  }
+}
+
 // ----------------- Speech Synthesis (System Voice) -----------------
+
+let ttsResumeTimer = null;
+
+function _resumeMicAfterTts() {
+  if (!isSystemSpeaking) return;
+  isSystemSpeaking = false;
+  vadPaused = false;
+  if (ttsResumeTimer) {
+    clearTimeout(ttsResumeTimer);
+    ttsResumeTimer = null;
+  }
+
+  if (currentSessionId && stepIndicatorEl.textContent.includes("COMPLETED")) {
+    setVoiceState("completed", "Completed");
+    return;
+  }
+
+  if (activeAsrEngine === "sarvam") {
+    if (mediaStream) {
+      setVoiceState("listening", "Listening");
+    } else {
+      setVoiceState("ready", "Ready");
+    }
+  } else if (isRecognitionActive && speechRecognition) {
+    setVoiceState("listening", "Listening");
+    try { speechRecognition.start(); } catch (e) {}
+  } else {
+    setVoiceState("ready", "Ready");
+  }
+}
 
 function speakSystemPrompt(text) {
   if (!("speechSynthesis" in window)) return;
 
   window.speechSynthesis.cancel();
+  if (ttsResumeTimer) clearTimeout(ttsResumeTimer);
+
+  // Pause microphone capture during TTS playback to prevent self-hearing feedback
+  isSystemSpeaking = true;
+  vadPaused = true;
+  if (activeAsrEngine === "web_speech" && isRecognitionActive && speechRecognition) {
+    try { speechRecognition.stop(); } catch (e) {}
+  }
+
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = currentLanguage;
   utterance.rate = 1.0;
 
-  // Try to find native voices for Tamil or Indian English
   const voices = window.speechSynthesis.getVoices();
   const matchedVoice = voices.find(v => v.lang.startsWith(currentLanguage.slice(0, 2)));
   if (matchedVoice) {
     utterance.voice = matchedVoice;
   }
 
-  setVoiceState("processing", "Speaking");
+  setVoiceState("processing", "Responding");
 
   utterance.onend = () => {
-    if (currentSessionId && stepIndicatorEl.textContent.includes("COMPLETED")) {
-      setVoiceState("completed", "Completed");
-    } else if (isRecognitionActive) {
-      setVoiceState("listening", "Listening");
-    } else {
-      setVoiceState("ready", "Ready");
-    }
+    setTimeout(_resumeMicAfterTts, 250);
   };
+  utterance.onerror = () => {
+    setTimeout(_resumeMicAfterTts, 150);
+  };
+  // Safety fallback in case mobile browser misses onend
+  const maxWaitMs = Math.min(12000, Math.max(2500, text.length * 90));
+  ttsResumeTimer = setTimeout(_resumeMicAfterTts, maxWaitMs);
 
   window.speechSynthesis.speak(utterance);
 }
 
-// ----------------- Web Speech Recognition (User Voice) -----------------
+// ----------------- Sarvam VAD + MediaRecorder Audio Pipeline -----------------
+
+const VAD_SPEECH_THRESHOLD = 0.025;
+const VAD_SILENCE_THRESHOLD = 0.016;
+const VAD_SILENCE_MS = 1100;
+const MAX_UTTERANCE_MS = 25000; // Strictly within Sarvam 30s REST limit
+
+function _pickSupportedMimeType() {
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+  for (const mt of candidates) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(mt)) return mt;
+  }
+  return "";
+}
+
+async function startSarvamAudioPipeline() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    liveTranscriptEl.textContent = "Microphone API unavailable. Switching to Web Speech / text fallback.";
+    activeAsrEngine = "web_speech";
+    toggleSpeechRecognition();
+    return;
+  }
+
+  try {
+    if (!mediaStream) {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+    }
+    if (!audioContext) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioContext = new AudioCtx();
+    }
+    if (audioContext.state === "suspended") {
+      await audioContext.resume();
+    }
+
+    const source = audioContext.createMediaStreamSource(mediaStream);
+    analyserNode = audioContext.createAnalyser();
+    analyserNode.fftSize = 1024;
+    source.connect(analyserNode);
+
+    isRecognitionActive = true;
+    micBtn.classList.add("active");
+    if (!isSystemSpeaking) {
+      setVoiceState("listening", "Listening");
+    }
+
+    const dataArray = new Float32Array(analyserNode.fftSize);
+    if (vadTimerId) clearInterval(vadTimerId);
+    vadTimerId = setInterval(() => {
+      if (!isRecognitionActive || vadPaused || isSystemSpeaking) {
+        if (isRecordingUtterance && mediaRecorder && mediaRecorder.state === "recording") {
+          mediaRecorder.stop();
+        }
+        return;
+      }
+
+      analyserNode.getFloatTimeDomainData(dataArray);
+      let sum = 0;
+      for (let i = 0; i < dataArray.length; i++) {
+        sum += dataArray[i] * dataArray[i];
+      }
+      const rms = Math.sqrt(sum / dataArray.length);
+      const now = Date.now();
+
+      if (!isRecordingUtterance && rms >= VAD_SPEECH_THRESHOLD) {
+        _beginUtteranceRecording(now);
+      } else if (isRecordingUtterance) {
+        if (rms >= VAD_SILENCE_THRESHOLD) {
+          lastSpeechAt = now;
+        }
+        const silentFor = now - lastSpeechAt;
+        const duration = now - speechStartedAt;
+        if (silentFor >= VAD_SILENCE_MS || duration >= MAX_UTTERANCE_MS) {
+          _finishUtteranceRecording();
+        }
+      }
+    }, 80);
+  } catch (err) {
+    console.warn("Sarvam microphone setup error:", err);
+    isRecognitionActive = false;
+    micBtn.classList.remove("active");
+    liveTranscriptEl.textContent = "Microphone permission denied or unavailable. Use text fallback or allow mic.";
+    setVoiceState("ready", "Mic blocked");
+  }
+}
+
+function _beginUtteranceRecording(now) {
+  if (!mediaStream) return;
+  recordedChunks = [];
+  const mimeType = _pickSupportedMimeType();
+  mediaRecorder = mimeType ? new MediaRecorder(mediaStream, { mimeType }) : new MediaRecorder(mediaStream);
+  speechStartedAt = now;
+  lastSpeechAt = now;
+  isRecordingUtterance = true;
+
+  mediaRecorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+  };
+  mediaRecorder.onstop = () => {
+    isRecordingUtterance = false;
+    const blob = new Blob(recordedChunks, { type: mimeType || "audio/webm" });
+    recordedChunks = [];
+    // Ignore tiny accidental clicks (< 1.5 KB)
+    if (blob.size >= 1500) {
+      sequenceCounter += 1;
+      enqueueAudioUpload(blob, `seq_${sequenceCounter}`);
+    }
+  };
+  mediaRecorder.start(200);
+}
+
+function _finishUtteranceRecording() {
+  if (mediaRecorder && mediaRecorder.state === "recording") {
+    mediaRecorder.stop();
+  }
+}
+
+function stopSarvamAudioPipeline() {
+  isRecognitionActive = false;
+  micBtn.classList.remove("active");
+  if (vadTimerId) {
+    clearInterval(vadTimerId);
+    vadTimerId = null;
+  }
+  _finishUtteranceRecording();
+  setVoiceState("ready", "Voice paused");
+}
+
+function enqueueAudioUpload(blob, sequenceId) {
+  audioUploadQueue.push({ blob, sequenceId });
+  if (!isUploadingAudio) {
+    _drainAudioQueue();
+  }
+}
+
+async function _drainAudioQueue() {
+  isUploadingAudio = true;
+  while (audioUploadQueue.length > 0) {
+    const item = audioUploadQueue.shift();
+    await uploadAudioWithRetry(item.blob, item.sequenceId, 2);
+  }
+  isUploadingAudio = false;
+}
+
+async function uploadAudioWithRetry(blob, sequenceId, retriesLeft) {
+  if (!currentSessionId) {
+    await startReceivingSession();
+  }
+
+  for (let attempt = 0; attempt <= retriesLeft; attempt++) {
+    setVoiceState("processing", attempt === 0 ? "Uploading" : "Retrying");
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 18000);
+
+    try {
+      const formData = new FormData();
+      formData.append("audio", blob, "utterance.webm");
+      formData.append("session_id", currentSessionId);
+      formData.append("sequence_id", sequenceId);
+      formData.append("language", currentLanguage || "unknown");
+
+      setVoiceState("processing", "Transcribing");
+      const res = await fetch("/api/receiving/audio", {
+        method: "POST",
+        body: formData,
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const data = await res.json();
+        if (data.transcript) {
+          liveTranscriptEl.textContent = `"${data.transcript}"`;
+        }
+        setVoiceState("processing", "Understanding");
+        processStateUpdate(data);
+        return;
+      }
+
+      if (res.status === 503 && attempt === retriesLeft) {
+        liveTranscriptEl.textContent = "Sarvam ASR unavailable. Switching to Web Speech fallback.";
+        _switchToWebSpeechFallback();
+        return;
+      }
+    } catch (err) {
+      clearTimeout(timeoutId);
+      console.warn(`Audio upload attempt ${attempt + 1} failed:`, err);
+      if (attempt === retriesLeft) {
+        liveTranscriptEl.textContent = "Network timeout during transcription. Switched to Web Speech / text fallback.";
+        _switchToWebSpeechFallback();
+        return;
+      }
+    }
+  }
+}
+
+function _switchToWebSpeechFallback() {
+  stopSarvamAudioPipeline();
+  activeAsrEngine = "web_speech";
+  if (asrEngineBadgeEl) {
+    asrEngineBadgeEl.textContent = "Fallback: Web Speech";
+    asrEngineBadgeEl.classList.add("is-fallback");
+  }
+  if (speechRecognition) {
+    toggleSpeechRecognition();
+  }
+}
+
+// ----------------- Web Speech Recognition (Fallback) -----------------
 
 function initSpeechRecognition() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
-    liveTranscriptEl.textContent = "Web Speech API not supported in this browser. Please use Chrome/Edge or type.";
+    if (!sarvamConfigured) {
+      liveTranscriptEl.textContent = "Speech recognition unavailable in this browser. Use text fallback.";
+    }
     return;
   }
 
@@ -241,12 +560,17 @@ function initSpeechRecognition() {
   speechRecognition.onstart = () => {
     isRecognitionActive = true;
     micBtn.classList.add("active");
-    setVoiceState("listening", "Listening");
+    if (!isSystemSpeaking) {
+      setVoiceState("listening", "Listening");
+    }
   };
 
   speechRecognition.onend = () => {
-    if (isRecognitionActive) {
-      // Auto-restart continuous listening unless stopped explicitly
+    if (isSystemSpeaking) {
+      // Intentionally paused during TTS playback; _resumeMicAfterTts will restart
+      return;
+    }
+    if (isRecognitionActive && activeAsrEngine === "web_speech") {
       try { speechRecognition.start(); } catch(e) {}
     } else {
       micBtn.classList.remove("active");
@@ -257,7 +581,7 @@ function initSpeechRecognition() {
   speechRecognition.onerror = (event) => {
     console.warn("Speech recognition error:", event.error);
     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-      liveTranscriptEl.textContent = "Microphone access denied. Please allow microphone permission.";
+      liveTranscriptEl.textContent = "Microphone access denied. Please allow microphone permission or use text fallback.";
       isRecognitionActive = false;
       micBtn.classList.remove("active");
       setVoiceState("ready", "Mic blocked");
@@ -273,6 +597,7 @@ function initSpeechRecognition() {
   };
 
   speechRecognition.onresult = (event) => {
+    if (isSystemSpeaking) return;
     let interim = "";
     let finalTranscript = "";
 
@@ -290,12 +615,21 @@ function initSpeechRecognition() {
 
     if (finalTranscript.trim()) {
       liveTranscriptEl.textContent = `"${finalTranscript.trim()}"`;
-      handleSpokenInput(finalTranscript.trim());
+      handleSpokenInput(finalTranscript.trim(), "web_speech");
     }
   };
 }
 
 function toggleSpeechRecognition() {
+  if (activeAsrEngine === "sarvam") {
+    if (isRecognitionActive) {
+      stopSarvamAudioPipeline();
+    } else {
+      startSarvamAudioPipeline();
+    }
+    return;
+  }
+
   if (!speechRecognition) return;
   if (isRecognitionActive) {
     isRecognitionActive = false;
@@ -329,22 +663,28 @@ async function startReceivingSession() {
     updatePrompt(data.prompt, "System question");
     stepIndicatorEl.textContent = `${data.state}`;
 
-    // Auto-engage mic
-    if (!isRecognitionActive && speechRecognition) {
-      toggleSpeechRecognition();
+    // Auto-engage mic once
+    if (!isRecognitionActive) {
+      if (activeAsrEngine === "sarvam") {
+        await startSarvamAudioPipeline();
+      } else if (speechRecognition) {
+        toggleSpeechRecognition();
+      }
     }
   } catch (err) {
     console.error("Failed to start session:", err);
   }
 }
 
-async function handleSpokenInput(transcript) {
+async function handleSpokenInput(transcript, engineOverride = null) {
   // If session not started, auto start
   if (!currentSessionId) {
     await startReceivingSession();
   }
 
-  setVoiceState("processing", "Processing");
+  setVoiceState("processing", "Understanding");
+  sequenceCounter += 1;
+  const seqId = `txt_${sequenceCounter}`;
   try {
     const res = await fetch("/api/receiving/utterance", {
       method: "POST",
@@ -352,7 +692,9 @@ async function handleSpokenInput(transcript) {
       body: JSON.stringify({
         session_id: currentSessionId,
         transcript: transcript,
-        language: currentLanguage
+        language: currentLanguage,
+        asr_engine: engineOverride || activeAsrEngine,
+        sequence_id: seqId
       })
     });
     const data = await res.json();

@@ -135,13 +135,41 @@ class VoiceAuditLog(Base):
     session_id = Column(String(100), nullable=False, index=True)
     speaker = Column(String(20), nullable=False)  # USER, SYSTEM
     transcript = Column(Text, nullable=False)
-    language = Column(String(20), nullable=True)  # ta-IN, en-IN, tanglish
+    normalized_transcript = Column(Text, nullable=True)
+    language = Column(String(30), nullable=True)  # ta-IN, en-IN, unknown, etc.
+    asr_engine = Column(String(50), nullable=True)  # sarvam, web_speech, text_fallback
+    asr_model = Column(String(50), nullable=True)  # saaras:v4, browser
+    asr_confidence = Column(Float, nullable=True)  # Only if supplied by engine
     intent = Column(String(100), nullable=True)
     raw_entities = Column(Text, nullable=True)  # JSON-encoded extracted entities
+    clarification_reason = Column(String(100), nullable=True)
+    latency_ms = Column(Float, nullable=True)
+    error_message = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+def _ensure_audit_log_columns(engine):
+    """Idempotently adds new audit columns to existing SQLite tables if upgrading in place."""
+    new_cols = [
+        ("normalized_transcript", "TEXT"),
+        ("asr_engine", "VARCHAR(50)"),
+        ("asr_model", "VARCHAR(50)"),
+        ("asr_confidence", "FLOAT"),
+        ("clarification_reason", "VARCHAR(100)"),
+        ("latency_ms", "FLOAT"),
+        ("error_message", "TEXT"),
+    ]
+    with engine.connect() as conn:
+        existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(voice_audit_logs)").fetchall()}
+        for col_name, col_type in new_cols:
+            if col_name not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE voice_audit_logs ADD COLUMN {col_name} {col_type}")
+        conn.commit()
+
 
 def init_db(db_path: str = "sqlite:///./truth_checker.db"):
     engine = create_engine(db_path, connect_args={"check_same_thread": False})
     Base.metadata.create_all(bind=engine)
+    _ensure_audit_log_columns(engine)
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     return engine, SessionLocal

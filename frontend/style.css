@@ -287,6 +287,27 @@ select:focus-visible {
   color: var(--text-primary);
 }
 
+.status-badges-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.asr-badge {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  color: var(--accent);
+  background-color: var(--accent-soft);
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.asr-badge.is-fallback {
+  color: var(--text-secondary);
+  background-color: var(--bg-raised);
+}
+
 .session-badge {
   font-size: 12px;
   color: var(--text-muted);
@@ -437,6 +458,30 @@ select:focus-visible {
 
 .action-buttons-strip .btn {
   flex: 1;
+}
+
+.action-buttons-strip .btn-icon-compact {
+  flex: 0 0 44px;
+  padding: 8px;
+}
+
+.text-fallback-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.text-fallback-row input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  background-color: var(--bg-page);
+  border: 1px solid var(--hairline-strong);
+  color: var(--text-primary);
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  font-family: inherit;
+  font-size: 13px;
 }
 
 /* Spoken Hints */

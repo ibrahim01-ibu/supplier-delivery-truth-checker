@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   supplier-delivery-truth-checker:
     build: .
@@ -11,3 +9,6 @@ services:
     restart: unless-stopped
     environment:
       - PORT=8000
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - SARVAM_LANGUAGE_CODE=${SARVAM_LANGUAGE_CODE:-unknown}
+      - SARVAM_ASR_TIMEOUT=${SARVAM_ASR_TIMEOUT:-15.0}

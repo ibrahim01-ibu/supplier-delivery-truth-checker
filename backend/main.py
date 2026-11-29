@@ -6,9 +6,11 @@
 """
 import uuid
 import os
+import json
+import time
 from typing import List, Optional, Dict, Any
 from datetime import datetime
-from fastapi import FastAPI, Depends, HTTPException, Request, Form
+from fastapi import FastAPI, Depends, HTTPException, Request, Form, UploadFile, File
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +25,10 @@ from backend.receiving_state_machine import ReceivingSession, SessionState
 from backend.reconciliation import reconcile_delivery, round_currency
 from backend.grn_report import generate_grn_html
 from backend.voice_parser import extract_spoken_quantities
+from backend.asr_service import (
+    is_sarvam_configured, transcribe_audio_sarvam, build_dynamic_keyterms,
+    get_sarvam_language_code, DEFAULT_MODEL, DEFAULT_MODE
+)
 
 # Initialize Database
 engine, SessionLocal = init_db("sqlite:///truth_checker.db")
@@ -46,6 +52,8 @@ app.add_middleware(
 
 # In-memory active voice receiving sessions: session_id -> ReceivingSession
 ACTIVE_SESSIONS: Dict[str, ReceivingSession] = {}
+# Deduplication cache for sequenced audio/utterance retries: (session_id, sequence_id) -> cached response
+PROCESSED_SEQUENCES: Dict[str, Dict[str, Any]] = {}
 
 # ----------------- Pydantic Schemas -----------------
 class SupplierCreate(BaseModel):
@@ -80,6 +88,8 @@ class UtteranceRequest(BaseModel):
     session_id: str
     transcript: str
     language: Optional[str] = "en-IN"  # en-IN, ta-IN
+    asr_engine: Optional[str] = "web_speech"
+    sequence_id: Optional[str] = None
 
 class StartSessionRequest(BaseModel):
     language: Optional[str] = "en-IN"
@@ -254,33 +264,35 @@ def create_supplier_invoice(data: SupplierInvoiceCreate, db: Session = Depends(g
 
 # ----------------- Conversational Receiving API -----------------
 
-@app.post("/api/receiving/start")
-def start_receiving_session(data: StartSessionRequest):
-    session_id = f"sess_{uuid.uuid4().hex[:8]}"
-    session = ReceivingSession(session_id=session_id, language=data.language or "en-IN")
-    ACTIVE_SESSIONS[session_id] = session
-    resp = session.start_receiving()
-    return resp
+@app.get("/api/asr/status")
+def get_asr_status():
+    configured = is_sarvam_configured()
+    return {
+        "primary_engine": "sarvam" if configured else "web_speech",
+        "sarvam_configured": configured,
+        "model": DEFAULT_MODEL,
+        "mode": DEFAULT_MODE,
+        "language_code": get_sarvam_language_code(),
+        "fallback_engine": "web_speech",
+    }
 
-@app.post("/api/receiving/utterance")
-def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
-    session = ACTIVE_SESSIONS.get(data.session_id)
+def _get_or_create_session(session_id: str, language: Optional[str]) -> ReceivingSession:
+    session = ACTIVE_SESSIONS.get(session_id)
     if not session:
-        # Fallback recreate
-        session = ReceivingSession(session_id=data.session_id, language=data.language or "en-IN")
-        ACTIVE_SESSIONS[data.session_id] = session
+        session = ReceivingSession(session_id=session_id, language=language or "en-IN")
+        ACTIVE_SESSIONS[session_id] = session
         session.start_receiving()
+    if language and language != "unknown":
+        session.language = language
+    return session
 
-    session.language = data.language or session.language
-
-    # Fetch suppliers and active POs from DB
+def _load_receiving_context(db: Session):
     suppliers = db.query(Supplier).all()
     known_suppliers = [{"id": s.id, "name": s.name} for s in suppliers]
 
     pos = db.query(PurchaseOrder).filter(PurchaseOrder.status.in_(["PENDING", "PARTIALLY_RECEIVED"])).all()
     active_pos = []
     for p in pos:
-        # Check if there is an associated supplier invoice
         inv = db.query(SupplierInvoice).filter(SupplierInvoice.po_id == p.id).first()
         inv_map = {}
         if inv:
@@ -309,33 +321,70 @@ def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
             "invoice_id": inv.id if inv else None,
             "items": items_list
         })
+    return known_suppliers, active_pos
 
-    # Log user turn to audit table
+def _execute_receiving_turn(
+    db: Session,
+    session: ReceivingSession,
+    transcript: str,
+    language: Optional[str],
+    asr_engine: str,
+    asr_model: Optional[str],
+    asr_confidence: Optional[float],
+    latency_ms: float,
+    known_suppliers: List[Dict[str, str]],
+    active_pos: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    parsed = extract_spoken_quantities(transcript)
+
     audit_log = VoiceAuditLog(
         id=str(uuid.uuid4()),
-        session_id=data.session_id,
+        session_id=session.session_id,
         speaker="USER",
-        transcript=data.transcript,
-        language=data.language
+        transcript=transcript,
+        normalized_transcript=parsed.get("normalized_text"),
+        language=language,
+        asr_engine=asr_engine,
+        asr_model=asr_model,
+        asr_confidence=asr_confidence,
+        intent=parsed.get("intent"),
+        raw_entities=json.dumps({
+            "received_qty": parsed.get("received_qty"),
+            "damaged_qty": parsed.get("damaged_qty"),
+            "missing_qty": parsed.get("missing_qty"),
+            "po_qty": parsed.get("po_qty"),
+            "invoiced_qty": parsed.get("invoiced_qty"),
+            "invoice_overbilled_qty": parsed.get("invoice_overbilled_qty"),
+            "unit": parsed.get("unit"),
+            "is_affirmative": parsed.get("is_affirmative"),
+            "is_negative": parsed.get("is_negative"),
+            "is_correction": parsed.get("is_correction"),
+        }, ensure_ascii=False),
+        clarification_reason=parsed.get("clarification_reason"),
+        latency_ms=latency_ms,
     )
     db.add(audit_log)
     db.commit()
 
-    # Step through state machine
-    response = session.process_utterance(data.transcript, known_suppliers, active_pos)
+    response = session.process_utterance(transcript, known_suppliers, active_pos)
+    response["transcript"] = transcript
+    response["normalized_text"] = parsed.get("normalized_text")
+    response["asr_engine"] = asr_engine
+    response["asr_model"] = asr_model
+    response["detected_language"] = language
+    response["latency_ms"] = latency_ms
 
-    # Log system prompt turn
     sys_log = VoiceAuditLog(
         id=str(uuid.uuid4()),
-        session_id=data.session_id,
+        session_id=session.session_id,
         speaker="SYSTEM",
         transcript=response["prompt"],
-        language=data.language
+        language=session.language,
+        intent=response.get("state"),
     )
     db.add(sys_log)
     db.commit()
 
-    # If completed, persist GRN to database automatically
     if response["state"] == SessionState.COMPLETED.value:
         summary = session.reconciliation_summary
         if summary and session.po_id:
@@ -371,7 +420,6 @@ def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
             )
             db.add(grn)
 
-            # Update PO status
             po_record = db.query(PurchaseOrder).filter(PurchaseOrder.id == session.po_id).first()
             if po_record:
                 po_record.status = "COMPLETED" if summary.is_clean_delivery else "DISCREPANCY"
@@ -380,6 +428,120 @@ def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
             response["grn_number"] = grn_num
             response["grn_id"] = grn.id
 
+    return response
+
+@app.post("/api/receiving/start")
+def start_receiving_session(data: StartSessionRequest):
+    session_id = f"sess_{uuid.uuid4().hex[:8]}"
+    session = ReceivingSession(session_id=session_id, language=data.language or "en-IN")
+    ACTIVE_SESSIONS[session_id] = session
+    resp = session.start_receiving()
+    return resp
+
+@app.post("/api/receiving/audio")
+async def process_audio_utterance(
+    audio: UploadFile = File(...),
+    session_id: str = Form(...),
+    sequence_id: str = Form(...),
+    language: Optional[str] = Form("unknown"),
+    db: Session = Depends(get_db),
+):
+    dedup_key = f"{session_id}:{sequence_id}"
+    if dedup_key in PROCESSED_SEQUENCES:
+        return PROCESSED_SEQUENCES[dedup_key]
+
+    session = _get_or_create_session(session_id, language)
+    known_suppliers, active_pos = _load_receiving_context(db)
+
+    current_item = None
+    if session.order_items and 0 <= session.current_item_index < len(session.order_items):
+        current_item = session.order_items[session.current_item_index]
+
+    keyterms = build_dynamic_keyterms(known_suppliers, active_pos, current_item=current_item)
+    audio_bytes = await audio.read()
+
+    lang_hint = None if (not language or language == "unknown") else language
+    asr_res = transcribe_audio_sarvam(
+        audio_bytes=audio_bytes,
+        filename=audio.filename or "utterance.webm",
+        content_type=audio.content_type or "audio/webm",
+        keyterms=keyterms,
+        language_code=lang_hint,
+    )
+
+    if asr_res.error:
+        err_log = VoiceAuditLog(
+            id=str(uuid.uuid4()),
+            session_id=session_id,
+            speaker="USER",
+            transcript="",
+            language=language,
+            asr_engine=asr_res.engine,
+            asr_model=asr_res.model,
+            latency_ms=asr_res.latency_ms,
+            error_message=asr_res.error,
+        )
+        db.add(err_log)
+        db.commit()
+        raise HTTPException(
+            status_code=503,
+            detail={"message": asr_res.error, "fallback": "web_speech"},
+        )
+
+    if not asr_res.transcript:
+        return {
+            "state": session.state.value,
+            "prompt": "தயவுசெய்து மீண்டும் கூறவும்." if session.language.startswith("ta") else "No speech detected. Please speak again.",
+            "session": session.to_dict(),
+            "action": "LISTEN",
+            "transcript": "",
+            "asr_engine": asr_res.engine,
+            "asr_model": asr_res.model,
+            "latency_ms": asr_res.latency_ms,
+            "needs_clarification": True,
+        }
+
+    response = _execute_receiving_turn(
+        db=db,
+        session=session,
+        transcript=asr_res.transcript,
+        language=asr_res.detected_language or language,
+        asr_engine=asr_res.engine,
+        asr_model=asr_res.model,
+        asr_confidence=asr_res.confidence,
+        latency_ms=asr_res.latency_ms,
+        known_suppliers=known_suppliers,
+        active_pos=active_pos,
+    )
+    PROCESSED_SEQUENCES[dedup_key] = response
+    return response
+
+@app.post("/api/receiving/utterance")
+def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
+    if data.sequence_id:
+        dedup_key = f"{data.session_id}:{data.sequence_id}"
+        if dedup_key in PROCESSED_SEQUENCES:
+            return PROCESSED_SEQUENCES[dedup_key]
+
+    t0 = time.perf_counter()
+    session = _get_or_create_session(data.session_id, data.language)
+    known_suppliers, active_pos = _load_receiving_context(db)
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    response = _execute_receiving_turn(
+        db=db,
+        session=session,
+        transcript=data.transcript,
+        language=data.language,
+        asr_engine=data.asr_engine or "web_speech",
+        asr_model="browser" if (data.asr_engine or "web_speech") == "web_speech" else "manual",
+        asr_confidence=None,
+        latency_ms=latency_ms,
+        known_suppliers=known_suppliers,
+        active_pos=active_pos,
+    )
+    if data.sequence_id:
+        PROCESSED_SEQUENCES[f"{data.session_id}:{data.sequence_id}"] = response
     return response
 
 # ----------------- GRN & Reports API -----------------
