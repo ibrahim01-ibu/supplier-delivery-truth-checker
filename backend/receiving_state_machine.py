@@ -151,13 +151,27 @@ class ReceivingSession:
             expected_qty = curr_item["expected_qty"]
             unit = curr_item["unit"]
 
-            if analysis["received_qty"] is None:
-                prompt = (
-                    f"எத்தனை {curr_item['item_name']} கிடைத்தது என்று தெளிவாக கூறவும். (எதிர்பார்ப்பு: {expected_qty:g} {unit})"
-                    if self.language.startswith("ta") else
-                    f"Please state quantity received for {curr_item['item_name']}. Expected is {expected_qty:g} {unit}."
-                )
-                return {"state": self.state.value, "prompt": prompt, "session": self.to_dict(), "action": "LISTEN"}
+            if analysis.get("needs_clarification") or analysis["received_qty"] is None:
+                reason = analysis.get("clarification_reason")
+                if reason == "damaged_exceeds_received":
+                    prompt = (
+                        f"சேதம் ({analysis['damaged_qty']:g}) பெறப்பட்ட அளவை விட அதிகமாக உள்ளது. சரியான அளவை மீண்டும் கூறவும்."
+                        if self.language.startswith("ta") else
+                        f"Damaged count ({analysis['damaged_qty']:g}) cannot exceed received count. Please repeat the quantities for {curr_item['item_name']}."
+                    )
+                elif reason == "missing_received_total_with_damage":
+                    prompt = (
+                        f"{analysis['damaged_qty']:g} சேதம் பதிவானது. மொத்தம் எத்தனை {curr_item['item_name']} வந்தது என்று கூறவும்."
+                        if self.language.startswith("ta") else
+                        f"Noted {analysis['damaged_qty']:g} damaged. How many total {curr_item['item_name']} were received?"
+                    )
+                else:
+                    prompt = (
+                        f"எத்தனை {curr_item['item_name']} கிடைத்தது என்று தெளிவாக கூறவும். (எதிர்பார்ப்பு: {expected_qty:g} {unit})"
+                        if self.language.startswith("ta") else
+                        f"Please clearly state the quantity received for {curr_item['item_name']}. Expected is {expected_qty:g} {unit}."
+                    )
+                return {"state": self.state.value, "prompt": prompt, "session": self.to_dict(), "action": "LISTEN", "needs_clarification": True}
 
             received = analysis["received_qty"]
             damaged = analysis["damaged_qty"]

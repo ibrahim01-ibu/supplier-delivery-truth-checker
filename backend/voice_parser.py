@@ -1,18 +1,25 @@
-"""Tamil, English and Tanglish Speech and Number Extraction Engine.
-Converts spoken numbers (Tamil words, English words, digits) and extracts:
-- Quantities (received, damaged, missing, rejected)
-- Units (kg, bag/மூட்டை, box/பெட்டி, packet, litre, piece/எண்ணிக்கை)
-- Commands (confirm/சரி/உறுதி, cancel, next, correct)
-Deterministic & Rule-based fallback ensures reliable zero-latency execution.
+"""Production-Grade Tamil, Indian English, and Tanglish Voice Normalization & Extraction Engine.
+
+Preserves raw transcripts for audit while normalizing:
+- Tamil Unicode script (including regional/colloquial forms & agglutinative suffixes)
+- Romanized Tamil (Tanglish)
+- Indian English & business/warehouse vocabulary
+- Code-mixed Tamil-English sentences (e.g., "50 bag வந்திருக்கு, அதுல 5 damage",
+  "Invoiceல 60 இருக்கு, POல 50 தான்")
+
+Deterministic rule-based extraction with explicit confidence scoring and ambiguity
+detection so uncertain quantities trigger clarification instead of silent guessing.
 """
 import re
 from typing import Dict, Any, Optional, Tuple, List
 
-# Tamil numeral words to numeric value mapping
+# ---------------------------------------------------------------------------
+# 1. Numeral Dictionaries (Tamil Unicode, Romanized Tanglish, English)
+# ---------------------------------------------------------------------------
+
 TAMIL_NUMERALS: Dict[str, float] = {
-    # Basic digits
-    "பூஜ்ஜியம்": 0, "சுழியம்": 0, "சைபர்": 0,
-    "ஒன்று": 1, "ஒன்னு": 1, "ஒரு": 1,
+    "பூஜ்ஜியம்": 0, "சுழியம்": 0, "சைபர்": 0, "ஒன்னும்": 0,
+    "ஒன்று": 1, "ஒன்னு": 1, "ஒரு": 1, "ஒண்ணு": 1,
     "இரண்டு": 2, "ரெண்டு": 2, "இரு": 2,
     "மூன்று": 3, "மூணு": 3,
     "நான்கு": 4, "நாலு": 4,
@@ -20,18 +27,17 @@ TAMIL_NUMERALS: Dict[str, float] = {
     "ஆறு": 6,
     "ஏழு": 7,
     "எட்டு": 8,
-    "ஒன்பது": 9,
-    # Tens
+    "ஒன்பது": 9, "ஒம்போது": 9,
     "பத்து": 10,
-    "பதினொன்று": 11, "பதினொன்னு": 11,
-    "பன்னிரண்டு": 12, "பன்னிரண்டு": 12, "பன்னண்டு": 12,
+    "பதினொன்று": 11, "பதினொன்னு": 11, "பதினொண்ணு": 11,
+    "பன்னிரண்டு": 12, "பன்னண்டு": 12, "பன்னெண்டு": 12,
     "பதின்மூன்று": 13, "பதின்மூணு": 13,
     "பதினான்கு": 14, "பதினாலு": 14,
     "பதினைந்து": 15, "பதினஞ்சு": 15,
     "பதினாறு": 16,
     "பதினேழு": 17,
     "பதினெட்டு": 18,
-    "பத்தொன்பது": 19,
+    "பத்தொன்பது": 19, "பத்தொம்போது": 19,
     "இருபது": 20, "இருவது": 20,
     "முப்பது": 30,
     "நாற்பது": 40, "நாப்பது": 40,
@@ -40,218 +46,455 @@ TAMIL_NUMERALS: Dict[str, float] = {
     "எழுபது": 70,
     "எண்பது": 80,
     "தொண்ணூறு": 90,
-    # Hundreds / Thousands
     "நூறு": 100, "இருநூறு": 200, "முந்நூறு": 300, "நானூறு": 400, "ஐந்நூறு": 500,
     "ஆயிரம்": 1000,
 }
 
-# Compound prefix multipliers
 TAMIL_COMPOUND_TENS: Dict[str, int] = {
-    "இருபத்தி": 20, "இருவத்தி": 20,
-    "முப்பத்தி": 30,
-    "நாற்பத்தி": 40, "நாப்பத்தி": 40,
-    "ஐம்பத்தி": 50, "அம்பத்தி": 50,
-    "அறுபத்தி": 60,
-    "எழுபத்தி": 70,
-    "எண்பத்தி": 80,
-    "தொண்ணூற்றி": 90,
+    "இருபத்தி": 20, "இருவத்தி": 20, "இருபத்த": 20, "இருவத்த": 20,
+    "முப்பத்தி": 30, "முப்பத்த": 30,
+    "நாற்பத்தி": 40, "நாப்பத்தி": 40, "நாற்பத்த": 40, "நாப்பத்த": 40,
+    "ஐம்பத்தி": 50, "அம்பத்தி": 50, "ஐம்பத்த": 50, "அம்பத்த": 50,
+    "அறுபத்தி": 60, "அறுபத்த": 60,
+    "எழுபத்தி": 70, "எழுபத்த": 70,
+    "எண்பத்தி": 80, "எண்பத்த": 80,
+    "தொண்ணூற்றி": 90, "தொண்ணூத்த": 90, "தொண்ணூத்தி": 90,
 }
 
-# English numeral words
+TANGLISH_NUMERALS: Dict[str, float] = {
+    "zero": 0, "pujjiyam": 0, "onnum": 0,
+    "onnu": 1, "onru": 1, "ondu": 1, "oru": 1,
+    "rendu": 2, "irandu": 2, "iruv": 2,
+    "moonu": 3, "moonru": 3, "munu": 3,
+    "naalu": 4, "naanku": 4, "nangu": 4, "nalu": 4,
+    "anju": 5, "aindhu": 5, "ainthu": 5, "anchu": 5,
+    "aaru": 6, "aru": 6,
+    "ezhu": 7, "yelu": 7, "elu": 7,
+    "ettu": 8,
+    "onbadhu": 9, "ombathu": 9, "ombodhu": 9, "onpathu": 9,
+    "paththu": 10, "pathu": 10,
+    "padhinonnu": 11, "pathinonnu": 11,
+    "pannendu": 12, "pannirendu": 12, "pannandu": 12,
+    "padhimoonu": 13, "pathimoonu": 13,
+    "padhinaalu": 14, "pathinaalu": 14,
+    "padhinanju": 15, "pathinanju": 15,
+    "padhinaaru": 16, "pathinaaru": 16,
+    "padhinezh": 17, "padhinezhu": 17, "pathinezhu": 17,
+    "padhinettu": 18, "pathinettu": 18,
+    "paththonbadhu": 19, "pathonbadhu": 19,
+    "iruvadhu": 20, "irupathu": 20, "iruvathu": 20,
+    "muppadhu": 30, "muppathu": 30,
+    "naappadhu": 40, "naarpadhu": 40, "nappadhu": 40, "nappathu": 40,
+    "aimbadhu": 50, "ambathu": 50, "ambadhu": 50,
+    "aruvadhu": 60, "arupathu": 60,
+    "ezhuvadhu": 70, "elupathu": 70,
+    "enbadhu": 80, "enpathu": 80,
+    "thonnooru": 90, "thonnuru": 90,
+    "nooru": 100, "nuru": 100,
+    "irunooru": 200, "munnooru": 300, "naanooru": 400, "ainooru": 500,
+    "aayiram": 1000,
+}
+
+TANGLISH_COMPOUND_TENS: Dict[str, int] = {
+    "iruvathi": 20, "irupathi": 20, "iruvath": 20,
+    "muppathi": 30, "muppath": 30,
+    "naappathi": 40, "naapathi": 40, "nappathi": 40, "naarpathi": 40,
+    "ambathi": 50, "aimbathi": 50, "ambath": 50,
+    "aruvathi": 60, "arupathi": 60,
+    "ezhuvathi": 70, "elupathi": 70,
+    "enbathi": 80, "enpathi": 80,
+    "thonnootri": 90, "thonnoothi": 90,
+}
+
 ENGLISH_NUMERALS: Dict[str, float] = {
-    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+    "zero": 0, "nil": 0, "none": 0,
+    "one": 1, "two": 2, "three": 3, "four": 4,
     "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
     "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
     "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
-    "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30,
-    "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
-    "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000
+    "eighteen": 18, "nineteen": 19,
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+    "hundred": 100, "thousand": 1000,
 }
 
-# Unit mappings from Tamil & English to canonical names
+ENGLISH_COMPOUND_TENS: Dict[str, int] = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+
+# ---------------------------------------------------------------------------
+# 2. Units, Role Keywords & Intents
+# ---------------------------------------------------------------------------
+
 UNIT_MAPPINGS: Dict[str, str] = {
-    "மூட்டை": "bag", "மூட்டைகள்": "bag", "bag": "bag", "bags": "bag", "சாக்கு": "bag",
-    "கிலோ": "kg", "kg": "kg", "kgs": "kg", "kilogram": "kg", "கிலோகிராம்": "kg",
-    "பெட்டி": "box", "பெட்டிகள்": "box", "box": "box", "boxes": "box", "கார்டன்": "box",
-    "பாக்கெட்": "packet", "பாக்கெட்டுகள்": "packet", "packet": "packet", "packets": "packet",
-    "லிட்டர்": "litre", "லி": "litre", "litre": "litre", "litres": "litre", "liter": "litre",
-    "எண்ணிக்கை": "piece", "பீஸ்": "piece", "piece": "piece", "pieces": "piece", "pcs": "piece",
-    "டஜன்": "dozen", "dozen": "dozen"
+    "மூட்டை": "bag", "மூட்டைகள்": "bag", "மூட்ட": "bag", "சாக்கு": "bag",
+    "mootai": "bag", "moota": "bag", "muttai": "bag", "bag": "bag", "bags": "bag",
+    "கிலோ": "kg", "கிலோகிராம்": "kg", "kilo": "kg", "kg": "kg", "kgs": "kg", "kilogram": "kg",
+    "பெட்டி": "box", "பெட்டிகள்": "box", "கார்டன்": "box",
+    "petti": "box", "box": "box", "boxes": "box", "carton": "box", "cartons": "box",
+    "பாக்கெட்": "packet", "பாக்கெட்டுகள்": "packet",
+    "packet": "packet", "packets": "packet", "pack": "packet", "packs": "packet", "pkt": "packet",
+    "லிட்டர்": "litre", "லி": "litre", "litre": "litre", "litres": "litre", "liter": "litre", "ltr": "litre",
+    "எண்ணிக்கை": "piece", "பீஸ்": "piece", "piece": "piece", "pieces": "piece", "pcs": "piece", "nos": "piece",
+    "டஜன்": "dozen", "dozen": "dozen",
 }
 
-# Confirmation / Action intents
 AFFIRMATIVE_TERMS = {
-    "yes", "yeah", "yep", "correct", "confirm", "confirmed", "right", "ok", "okay",
-    "சரி", "ஆம்", "ஆமா", "ஆமாம்", "உறுதி", "கரெக்ட்", "சரிதான்", "முடிக்கலாம்", "done"
+    "yes", "yeah", "yep", "correct", "confirm", "confirmed", "right", "ok", "okay", "done", "proceed", "sure",
+    "சரி", "ஆம்", "ஆமா", "ஆமாம்", "உறுதி", "கரெக்ட்", "சரிதான்", "முடிக்கலாம்", "ஓகே", "பண்ணுங்க",
+    "sari", "seri", "aama", "aamam", "aamaa", "urudhi", "mudikkalam", "pannunga",
 }
 
 NEGATIVE_TERMS = {
-    "no", "nope", "wrong", "cancel", "stop", "incorrect", "change",
-    "இல்லை", "இல்ல", "தவறு", "வேண்டாம்", "நிறுத்து", "மாத்து"
+    "no", "nope", "wrong", "cancel", "stop", "incorrect", "change", "correct it", "redo",
+    "இல்லை", "இல்ல", "தவறு", "தப்பு", "வேண்டாம்", "நிறுத்து", "மாத்து", "மாத்துங்க", "சரியில்லை", "சரி இல்லை",
+    "illa", "illai", "ille", "thappu", "thavaru", "vendaam", "vendam", "maathu", "maathunga", "sari illa",
 }
 
-def parse_tamil_number(text: str) -> Optional[float]:
-    """Parses pure or compound Tamil numbers like 'நாப்பத்தி அஞ்சு' -> 45."""
-    clean_text = text.strip()
-    if clean_text in TAMIL_NUMERALS:
-        return TAMIL_NUMERALS[clean_text]
+# Negated affirmative phrases that must resolve to NEGATIVE, not AFFIRMATIVE
+NEGATED_PHRASES = (
+    "not ok", "not okay", "not right", "not correct", "not confirmed",
+    "சரி இல்லை", "சரியில்லை", "சரி இல்ல", "கரெக்ட் இல்ல", "கரெக்ட் இல்லை",
+    "sari illa", "sari illai", "seri illa", "correct illa", "ok illa",
+)
 
-    # Check for compound forms like "நாப்பத்தி அஞ்சு", "இருபத்தி இரண்டு", "அம்பத்தி ஐந்து"
+DAMAGE_KEYWORDS = {
+    "damage", "damaged", "damages", "broken", "defect", "defective", "waste",
+    "spoiled", "torn", "leaking", "reject", "rejected", "crushed",
+    "சேதம்", "சேதாரம்", "உடைந்த", "உடைந்தது", "உடைஞ்சு", "பழுது", "கெட்டுப்போனது",
+    "கிழிஞ்சு", "டேமேஜ்", "ரிஜக்ட்", "ரிஜெக்ட்",
+    "sedham", "odanja", "odanjiduchu", "pazhudhu", "ketta", "kizhinchu",
+}
+
+MISSING_KEYWORDS = {
+    "missing", "short", "shortage", "less", "absent", "deficit",
+    "காணவில்லை", "காணோம்", "வரல", "வரவில்லை", "கம்மி", "குறைவு", "மிஸ்ஸிங்", "ஷார்டேஜ்",
+    "varala", "varavilla", "kaanom", "kammi", "kuraivu",
+}
+
+GOOD_KEYWORDS = {
+    "good", "clean", "fine", "fresh", "intact", "usable", "accepted",
+    "நல்லா", "நல்ல", "நல்லது", "நல்லாருக்கு", "சரியா",
+    "nalla", "nalladhu", "nallarukku",
+}
+
+RECEIVED_KEYWORDS = {
+    "received", "got", "arrived", "delivered", "came", "total", "vanthuchu", "vanthirukku",
+    "vanthathu", "vandhuchu", "vandhirukku", "vandhathu", "irukku", "iruku", "kidaichadhu",
+    "வந்தவை", "வந்தது", "வந்திருக்கு", "வந்துச்சு", "வந்தாச்சு", "எடுத்தது", "கிடைத்தது",
+    "கிடைச்சது", "கிடைச்சுது", "டோட்டல்", "இருக்கு",
+}
+
+# Tamil agglutinative suffixes commonly attached to English/Tanglish words
+TAMIL_CASE_SUFFIXES = (
+    "லிருந்து", "யிலிருந்த", "இருந்து", "லேயே", "க்கு", "உக்கு", "ல", "ல்", "ஆ", "ஆக", "தான்", "ன்னு", "னு", "உம்", "யும்"
+)
+
+
+# ---------------------------------------------------------------------------
+# 3. Normalization & Tokenization
+# ---------------------------------------------------------------------------
+
+def normalize_utterance(transcript: str) -> str:
+    """Normalizes code-mixed Tamil-English transcripts while preserving original text separately.
+    - Splits glued digit+unit or digit+word tokens ("50bag" -> "50 bag", "5damage" -> "5 damage")
+    - Separates Tamil case suffixes attached to English/Roman words ("Invoiceல" -> "invoice ல", "POல" -> "po ல")
+    - Strips punctuation noise while keeping hyphens in IDs like PO-101 / INV-8821
+    """
+    text = transcript.strip()
+
+    # Separate digits glued to letters (Latin or Tamil) unless it's an ID like PO-101 / PO101
+    text = re.sub(r'(?<![A-Za-z-])(\d+(?:\.\d+)?)([A-Za-z\u0B80-\u0BFF])', r'\1 \2', text)
+
+    # Separate Tamil case suffixes attached to Latin/alphanumeric words (e.g. "Invoiceல", "POல", "damageஆ")
+    for suffix in TAMIL_CASE_SUFFIXES:
+        text = re.sub(rf'([A-Za-z0-9])({re.escape(suffix)})(?=$|[\s,.;:!?])', r'\1 \2', text)
+
+    # Normalize hyphens between words and suffixes ("bag-ல" -> "bag ல", "damage-ஆ" -> "damage ஆ")
+    text = re.sub(r'([A-Za-z0-9]+)-([\u0B80-\u0BFF]+)', r'\1 \2', text)
+
+    # Normalize multiple spaces
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text
+
+
+def normalize_text_tokens(text: str) -> List[str]:
+    """Tokenizes while preserving Tamil Unicode and English/Tanglish tokens."""
+    normalized = normalize_utterance(text).lower()
+    return [t for t in re.split(r'[\s,;:!?."\'()]+', normalized) if t]
+
+
+def parse_tamil_number(text: str) -> Optional[float]:
+    """Parses pure or compound Tamil Unicode, Tanglish, or English numbers."""
+    clean_text = text.strip().lower()
+    if clean_text in TAMIL_NUMERALS:
+        return float(TAMIL_NUMERALS[clean_text])
+    if clean_text in TANGLISH_NUMERALS:
+        return float(TANGLISH_NUMERALS[clean_text])
+    if clean_text in ENGLISH_NUMERALS:
+        return float(ENGLISH_NUMERALS[clean_text])
+
     parts = clean_text.split()
     if len(parts) == 2:
-        prefix = parts[0]
-        suffix = parts[1]
-        base_ten = TAMIL_COMPOUND_TENS.get(prefix)
-        unit_val = TAMIL_NUMERALS.get(suffix)
-        if base_ten is not None and unit_val is not None:
-            return float(base_ten + unit_val)
+        p0, p1 = parts[0], parts[1]
+        # Tamil Unicode compound ("நாப்பத்தி அஞ்சு")
+        if p0 in TAMIL_COMPOUND_TENS and p1 in TAMIL_NUMERALS:
+            return float(TAMIL_COMPOUND_TENS[p0] + TAMIL_NUMERALS[p1])
+        # Tanglish compound ("naappathi anju")
+        if p0 in TANGLISH_COMPOUND_TENS and p1 in TANGLISH_NUMERALS:
+            return float(TANGLISH_COMPOUND_TENS[p0] + TANGLISH_NUMERALS[p1])
+        # English compound ("forty five")
+        if p0 in ENGLISH_COMPOUND_TENS and p1 in ENGLISH_NUMERALS and ENGLISH_NUMERALS[p1] < 10:
+            return float(ENGLISH_COMPOUND_TENS[p0] + ENGLISH_NUMERALS[p1])
 
-    # Check joined forms e.g. "நாப்பத்தியஞ்சு", "இருபத்திரண்டு"
+    # Joined forms ("நாப்பத்தியஞ்சு", "நாப்பத்தஞ்சு", "இருபத்தொன்று", "naappathianju")
+    sandhi_units = {
+        "ஞ்சு": 5, "ைந்து": 5, "ொன்று": 1, "ொன்னு": 1, "ொண்ணு": 1,
+        "ாறு": 6, "ேழு": 7, "ெட்டு": 8, "ொன்பது": 9,
+    }
     for prefix, base_val in TAMIL_COMPOUND_TENS.items():
         if clean_text.startswith(prefix):
             remainder = clean_text[len(prefix):]
             if remainder in TAMIL_NUMERALS:
                 return float(base_val + TAMIL_NUMERALS[remainder])
+            if remainder in sandhi_units:
+                return float(base_val + sandhi_units[remainder])
+
+    for prefix, base_val in TANGLISH_COMPOUND_TENS.items():
+        if clean_text.startswith(prefix):
+            remainder = clean_text[len(prefix):]
+            if remainder in TANGLISH_NUMERALS:
+                return float(base_val + TANGLISH_NUMERALS[remainder])
 
     return None
 
-def normalize_text_tokens(text: str) -> List[str]:
-    """Tokenizes while preserving Tamil and English characters."""
-    return [t for t in re.split(r'[\s,;:!?]+', text.strip()) if t]
-
-def extract_spoken_quantities(transcript: str) -> Dict[str, Any]:
-    """Extracts received, damaged, missing, and unit information from spoken text.
-    Handles English, Tamil, and Tanglish phrases:
-      '45 bags received and 5 damaged'
-      'நாப்பத்தி அஞ்சு மூட்டை வந்தது ஐந்து சேதம்'
-      '40 good condition, 10 damaged'
-      '50 received, everything good'
-      '5 missing'
-    """
-    raw_lower = transcript.lower().strip()
-    tokens = normalize_text_tokens(raw_lower)
-
-    result = {
-        "received_qty": None,
-        "damaged_qty": 0.0,
-        "missing_qty": 0.0,
-        "unit": None,
-        "is_affirmative": any(term in raw_lower for term in AFFIRMATIVE_TERMS),
-        "is_negative": any(term in raw_lower for term in NEGATIVE_TERMS),
-        "raw_text": transcript
-    }
-
-    # Identify units
-    for token in tokens:
-        if token in UNIT_MAPPINGS:
-            result["unit"] = UNIT_MAPPINGS[token]
-            break
-
-    # Identify damage first to prevent it getting treated as received
-    damage_regex = re.compile(
-        r'(?:damage|damaged|broken|defect|defective|waste|சேதம்|உடைந்த|உடைந்தது|பழுது|ரிஜக்ட்|ரிஜெக்ட்)'
-        r'[\s:]*([0-9]+|[^\s,]+)?'
-        r'|([0-9]+|[^\s,]+)[\s]*(?:damage|damaged|broken|defect|defective|சேதம்|உடைந்தது|பழுது)',
-        re.IGNORECASE
-    )
-    damage_match = damage_regex.search(raw_lower)
-    if damage_match:
-        val_str = damage_match.group(1) or damage_match.group(2)
-        if val_str:
-            parsed_d = _parse_single_number(val_str)
-            if parsed_d is not None:
-                result["damaged_qty"] = parsed_d
-
-    # Identify missing/shortage
-    missing_regex = re.compile(
-        r'(?:missing|short|shortage|காணவில்லை|இல்லை)[\s:]*([0-9]+|[^\s,]+)?'
-        r'|([0-9]+|[^\s,]+)[\s]*(?:missing|short|shortage|காணவில்லை)',
-        re.IGNORECASE
-    )
-    missing_match = missing_regex.search(raw_lower)
-    if missing_match:
-        val_str = missing_match.group(1) or missing_match.group(2)
-        if val_str:
-            parsed_m = _parse_single_number(val_str)
-            if parsed_m is not None:
-                result["missing_qty"] = parsed_m
-
-    # Scan all tokens and compound pairs for numbers with positions
-    extracted_spans: List[Tuple[float, int, int]] = [] # (value, start_token_idx, end_token_idx)
-    i = 0
-    while i < len(tokens):
-        # Try two-word compound first (e.g. "நாப்பத்தி அஞ்சு", "twenty five")
-        if i + 1 < len(tokens):
-            two_word = f"{tokens[i]} {tokens[i+1]}"
-            val_comp = parse_tamil_number(two_word)
-            if val_comp is not None:
-                extracted_spans.append((val_comp, i, i + 1))
-                i += 2
-                continue
-
-        # Single word or digit
-        val_single = _parse_single_number(tokens[i])
-        if val_single is not None:
-            extracted_spans.append((val_single, i, i))
-        i += 1
-
-    # Filter out values that correspond to damaged or missing if they matched
-    candidates = []
-    for val, start_idx, end_idx in extracted_spans:
-        # Check if this token was part of damage or missing expression
-        is_damage_token = False
-        # Check neighbors for damage terms
-        for check_idx in [start_idx - 1, end_idx + 1]:
-            if 0 <= check_idx < len(tokens):
-                t = tokens[check_idx]
-                if t in {"சேதம்", "உடைந்தது", "பழுது", "damage", "damaged", "broken", "defect"}:
-                    is_damage_token = True
-                    break
-        if is_damage_token and result["damaged_qty"] == 0:
-            result["damaged_qty"] = val
-            continue
-
-        if val == result["damaged_qty"] and is_damage_token:
-            continue
-        if val == result["missing_qty"]:
-            continue
-        candidates.append(val)
-
-    if candidates:
-        result["received_qty"] = candidates[0]
-    elif result["damaged_qty"] > 0:
-        result["received_qty"] = result["damaged_qty"]
-
-    return result
 
 def _parse_single_number(term: str) -> Optional[float]:
     term = term.strip().lower()
-    if term.isdigit():
+    if not term:
+        return None
+    if re.fullmatch(r'\d+(?:\.\d+)?', term):
         return float(term)
-    try:
-        return float(term)
-    except ValueError:
-        pass
-    if term in ENGLISH_NUMERALS:
-        return float(ENGLISH_NUMERALS[term])
-    if term in TAMIL_NUMERALS:
-        return float(TAMIL_NUMERALS[term])
     return parse_tamil_number(term)
 
+
+# ---------------------------------------------------------------------------
+# 4. Domain-Specific Extraction (Quantities, PO/Invoice Variances, Intents)
+# ---------------------------------------------------------------------------
+
+def _detect_intents(raw_lower: str, tokens: List[str]) -> Tuple[bool, bool]:
+    """Detects affirmative and negative/correction intents safely.
+    Handles negated affirmatives like 'சரி இல்லை' or 'not ok'.
+    """
+    for neg_phrase in NEGATED_PHRASES:
+        if neg_phrase in raw_lower:
+            return False, True
+
+    token_set = set(tokens)
+    has_neg = any(t in NEGATIVE_TERMS for t in token_set) or any(
+        phrase in raw_lower for phrase in ("correct it", "not correct", "wrong count")
+    )
+    has_aff = any(t in AFFIRMATIVE_TERMS for t in token_set)
+
+    # If negative is present alongside an affirmative filler (e.g. "No, change it" or "இல்ல சரி பண்ணு"),
+    # negative/correction takes precedence.
+    if has_neg:
+        return False, True
+    return has_aff, False
+
+
+def _extract_number_spans(tokens: List[str]) -> List[Tuple[float, int, int]]:
+    """Finds all numbers (digits, Tamil, Tanglish, English, and 2-word compounds) with token spans."""
+    spans: List[Tuple[float, int, int]] = []
+    i = 0
+    while i < len(tokens):
+        if i + 1 < len(tokens):
+            two_word = f"{tokens[i]} {tokens[i + 1]}"
+            val_comp = parse_tamil_number(two_word)
+            if val_comp is not None:
+                spans.append((val_comp, i, i + 1))
+                i += 2
+                continue
+
+        val_single = _parse_single_number(tokens[i])
+        if val_single is not None:
+            spans.append((val_single, i, i))
+        i += 1
+    return spans
+
+
+def _classify_number_role(tokens: List[str], start_idx: int, end_idx: int) -> str:
+    """Determines the semantic role of a number from surrounding context tokens."""
+    # Look in a tight window around the number: 2 tokens before, 2 tokens after
+    before = tokens[max(0, start_idx - 2):start_idx]
+    after = tokens[end_idx + 1:min(len(tokens), end_idx + 3)]
+    immediate_after = tokens[end_idx + 1] if end_idx + 1 < len(tokens) else ""
+    immediate_before = tokens[start_idx - 1] if start_idx - 1 >= 0 else ""
+
+    # Check immediate neighbors first for highest precision
+    if immediate_after in DAMAGE_KEYWORDS or immediate_before in DAMAGE_KEYWORDS:
+        return "damaged"
+    if immediate_after in MISSING_KEYWORDS or immediate_before in MISSING_KEYWORDS:
+        return "missing"
+    if any(t in {"invoice", "inv", "bill", "billed", "இன்வாய்ஸ்", "பில்"} for t in before):
+        return "invoiced"
+    if any(t in {"po", "order", "ordered", "ஆர்டர்", "பிஓ"} for t in before):
+        return "po"
+
+    # Skip unit word right after number (e.g., "45 bag damage" -> look after unit)
+    after_unit = after[1:] if (immediate_after in UNIT_MAPPINGS and len(after) > 1) else after
+    if any(t in DAMAGE_KEYWORDS for t in after_unit):
+        return "damaged"
+    if any(t in MISSING_KEYWORDS for t in after_unit):
+        return "missing"
+    if any(t in GOOD_KEYWORDS for t in after_unit) or any(t in GOOD_KEYWORDS for t in before):
+        return "good"
+    if any(t in RECEIVED_KEYWORDS for t in after_unit) or any(t in RECEIVED_KEYWORDS for t in before):
+        return "received"
+
+    # If a unit follows immediately, it's typically a received quantity unless flagged otherwise
+    if immediate_after in UNIT_MAPPINGS:
+        return "received_or_unit"
+
+    return "unlabeled"
+
+
+def extract_spoken_quantities(transcript: str) -> Dict[str, Any]:
+    """Extracts structured delivery & variance entities from Tamil, English, and Tanglish speech."""
+    normalized = normalize_utterance(transcript)
+    raw_lower = normalized.lower()
+    tokens = normalize_text_tokens(normalized)
+
+    is_affirmative, is_negative = _detect_intents(raw_lower, tokens)
+
+    # Extract explicit PO / Invoice references if spoken
+    po_ref_match = re.search(r'\bpo[-\s]?(\d+[a-z0-9-]*)\b', raw_lower)
+    inv_ref_match = re.search(r'\binv(?:oice)?[-\s]?(\d+[a-z0-9-]*)\b', raw_lower)
+
+    unit = None
+    for tok in tokens:
+        if tok in UNIT_MAPPINGS:
+            unit = UNIT_MAPPINGS[tok]
+            break
+
+    spans = _extract_number_spans(tokens)
+
+    received_qty: Optional[float] = None
+    good_qty: Optional[float] = None
+    damaged_qty: float = 0.0
+    missing_qty: float = 0.0
+    po_qty: Optional[float] = None
+    invoiced_qty: Optional[float] = None
+    unlabeled_nums: List[float] = []
+
+    for val, s_idx, e_idx in spans:
+        # Ignore numbers that are actually part of PO-101 / INV-8821 identifiers
+        prev_tok = tokens[s_idx - 1] if s_idx > 0 else ""
+        if prev_tok in {"po", "inv", "invoice", "grn"} and val >= 100 and any(c in raw_lower for c in ("po-", "inv-", "po ", "inv ")):
+            # Check if it's an ID reference like "PO 101" when no item action is present
+            if not any(k in tokens for k in RECEIVED_KEYWORDS | DAMAGE_KEYWORDS | MISSING_KEYWORDS | {"தான்", "இருக்கு"}):
+                continue
+
+        role = _classify_number_role(tokens, s_idx, e_idx)
+        if role == "damaged":
+            damaged_qty = val
+        elif role == "missing":
+            missing_qty = val
+        elif role == "good":
+            good_qty = val
+        elif role == "received":
+            if received_qty is None:
+                received_qty = val
+        elif role == "invoiced":
+            invoiced_qty = val
+        elif role == "po":
+            po_qty = val
+        elif role == "received_or_unit":
+            if received_qty is None:
+                received_qty = val
+        else:
+            unlabeled_nums.append(val)
+
+    # Handle "X good, Y damage" -> total received = X + Y
+    if received_qty is None and good_qty is not None:
+        received_qty = good_qty + damaged_qty
+
+    # Handle unlabeled numbers carefully without guessing blindly
+    needs_clarification = False
+    clarification_reason = None
+
+    if received_qty is None and unlabeled_nums:
+        if len(unlabeled_nums) == 1 and damaged_qty == 0 and missing_qty == 0 and po_qty is None and invoiced_qty is None:
+            received_qty = unlabeled_nums[0]
+        elif len(unlabeled_nums) == 1 and (damaged_qty > 0 or missing_qty > 0):
+            received_qty = unlabeled_nums[0]
+        elif len(unlabeled_nums) >= 2:
+            # Ambiguous: multiple unlabeled numbers with no role keywords (e.g. "45 50 5")
+            needs_clarification = True
+            clarification_reason = "ambiguous_multiple_numbers"
+
+    # If only damaged_qty was spoken (e.g. "5 damaged" without received total),
+    # do NOT silently assume received_qty = 5 unless expected is 5 — flag for clarification!
+    if received_qty is None and damaged_qty > 0 and not is_negative:
+        needs_clarification = True
+        clarification_reason = "missing_received_total_with_damage"
+
+    # Physical impossibility check: damaged cannot exceed received
+    if received_qty is not None and damaged_qty > received_qty:
+        needs_clarification = True
+        clarification_reason = "damaged_exceeds_received"
+
+    # Invoice overbilling variance (if both PO and Invoice quantities were spoken)
+    invoice_overbilled_qty = None
+    if po_qty is not None and invoiced_qty is not None:
+        invoice_overbilled_qty = max(0.0, invoiced_qty - po_qty)
+
+    # Confidence scoring
+    confidence = 0.0
+    if is_affirmative or is_negative:
+        confidence = 0.92
+    elif po_qty is not None and invoiced_qty is not None:
+        confidence = 0.90
+    elif received_qty is not None and not needs_clarification:
+        confidence = 0.95 if (unit is not None or any(t in RECEIVED_KEYWORDS for t in tokens)) else 0.85
+    elif needs_clarification:
+        confidence = 0.35
+
+    return {
+        "received_qty": received_qty,
+        "good_qty": good_qty,
+        "damaged_qty": damaged_qty,
+        "missing_qty": missing_qty,
+        "po_qty": po_qty,
+        "invoiced_qty": invoiced_qty,
+        "invoice_overbilled_qty": invoice_overbilled_qty,
+        "unit": unit,
+        "po_ref": f"PO-{po_ref_match.group(1).upper()}" if po_ref_match else None,
+        "invoice_ref": f"INV-{inv_ref_match.group(1).upper()}" if inv_ref_match else None,
+        "is_affirmative": is_affirmative,
+        "is_negative": is_negative,
+        "confidence": confidence,
+        "needs_clarification": needs_clarification,
+        "clarification_reason": clarification_reason,
+        "normalized_text": normalized,
+        "raw_text": transcript,
+    }
+
+
 def match_supplier_name(spoken_text: str, candidate_suppliers: List[str]) -> Optional[str]:
-    """Matches spoken text to known supplier names using fuzzy / token matching."""
-    text_clean = spoken_text.lower().strip()
+    """Matches spoken text to known supplier names using normalized token overlap."""
+    normalized = normalize_utterance(spoken_text).lower()
     best_match = None
     best_overlap = 0
 
     for name in candidate_suppliers:
         target_clean = name.lower().strip()
-        if target_clean in text_clean or text_clean in target_clean:
+        if target_clean in normalized or normalized in target_clean:
             return name
 
-        # Word-level overlap
         target_tokens = set(normalize_text_tokens(target_clean))
-        spoken_tokens = set(normalize_text_tokens(text_clean))
+        spoken_tokens = set(normalize_text_tokens(normalized))
         overlap = len(target_tokens.intersection(spoken_tokens))
         if overlap > best_overlap:
             best_overlap = overlap
