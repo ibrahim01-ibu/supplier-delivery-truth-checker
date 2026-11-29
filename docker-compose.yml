@@ -1,0 +1,13 @@
+version: '3.8'
+
+services:
+  supplier-delivery-truth-checker:
+    build: .
+    container_name: supplier-delivery-truth-checker
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./truth_checker.db:/app/truth_checker.db
+    restart: unless-stopped
+    environment:
+      - PORT=8000

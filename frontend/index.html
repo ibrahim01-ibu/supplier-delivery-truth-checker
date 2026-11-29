@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Supplier Delivery Truth Checker - Voice Goods Receiving</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+Tamil:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <!-- Top Bar -->
+    <header class="top-header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 class="logo-title">Supplier Delivery Truth Checker</h1>
+          <p class="logo-sub">Voice-controlled goods receiving and supplier accountability</p>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <div class="lang-toggle-group">
+          <label for="lang-select">Language / மொழி</label>
+          <select id="lang-select" class="dropdown-styled">
+            <option value="en-IN">English (India)</option>
+            <option value="ta-IN">தமிழ் (Tamil)</option>
+          </select>
+        </div>
+        <div class="header-actions">
+          <button id="btn-new-po" class="btn btn-secondary" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+            <span>Add Purchase Order</span>
+          </button>
+          <button id="btn-new-invoice" class="btn btn-secondary" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <line x1="16" y1="13" x2="8" y2="13" />
+              <line x1="16" y1="17" x2="8" y2="17" />
+            </svg>
+            <span>Add Supplier Invoice</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <div class="workspace-grid">
+        <!-- Left / Top: Voice Receiving Desk -->
+        <section class="voice-hud-card" id="voice-hud-card" data-voice-state="ready">
+          <div class="voice-status-strip">
+            <div class="status-indicator">
+              <span id="mic-status-dot" class="dot dot-idle" aria-hidden="true"></span>
+              <span id="mic-status-label" class="status-label">Ready</span>
+            </div>
+            <div class="session-badge" id="session-badge">Session idle</div>
+          </div>
+
+          <!-- Voice State Stepper -->
+          <div class="voice-state-bar" aria-label="Voice workflow state">
+            <span class="state-chip is-active" data-state-chip="ready">Ready</span>
+            <span class="state-chip" data-state-chip="listening">Listening</span>
+            <span class="state-chip" data-state-chip="processing">Processing</span>
+            <span class="state-chip" data-state-chip="clarification">Clarification</span>
+            <span class="state-chip" data-state-chip="verification">Verification</span>
+            <span class="state-chip" data-state-chip="completed">Completed</span>
+          </div>
+
+          <!-- Spoken Prompt Box -->
+          <div class="prompt-box" id="prompt-container" role="status" aria-live="polite">
+            <div class="speaker-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+            </div>
+            <div class="prompt-content">
+              <div class="prompt-sub" id="prompt-sub">System prompt</div>
+              <div class="prompt-text" id="prompt-main">Tap Start Receiving and speak the supplier name or PO number</div>
+            </div>
+          </div>
+
+          <!-- Live Transcript & Voice Dock (Sticky on Mobile) -->
+          <div class="voice-dock" id="voice-dock">
+            <div class="mic-centerpiece">
+              <button id="mic-btn" class="mic-action-btn" type="button" title="Toggle continuous voice input" aria-label="Toggle continuous voice input">
+                <svg class="mic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="23" />
+                  <line x1="8" y1="23" x2="16" y2="23" />
+                </svg>
+              </button>
+              <div class="transcript-block">
+                <span class="transcript-label">Heard</span>
+                <div class="live-transcript" id="live-transcript">Waiting for speech</div>
+              </div>
+            </div>
+
+            <div class="action-buttons-strip">
+              <button id="btn-start-session" class="btn btn-primary" type="button">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="5 3 19 12 5 21 5 3" />
+                </svg>
+                <span>Start Voice Receiving</span>
+              </button>
+              <button id="btn-view-grn" class="btn btn-success hidden" type="button">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                </svg>
+                <span>View Generated GRN</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Spoken Quick Commands Reference -->
+          <div class="voice-hints">
+            <span class="hint-title">Spoken commands</span>
+            <div class="hint-list">
+              <span class="hint-tag">“Start receiving” / “சரக்கு எடுக்கலாம்”</span>
+              <span class="hint-tag">“45 received, 5 damaged” / “நாப்பத்தி அஞ்சு வந்தது, ஐந்து சேதம்”</span>
+              <span class="hint-tag">“Confirm” / “சரி” / “ஆமாம்”</span>
+              <span class="hint-tag">“No, 48 received” / “தவறு”</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right / Middle: Inspection Trail & Reconciliation -->
+        <div class="review-column">
+          <!-- Active Order & Three-Way Verification Trail -->
+          <section class="card panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2 id="order-title">Active receiving inspection</h2>
+                <span class="trail-caption">Ordered → Invoiced → Received</span>
+              </div>
+              <span class="step-indicator" id="step-indicator">Not started</span>
+            </div>
+
+            <div id="empty-state" class="empty-state">
+              <p>No active receiving session. Start voice receiving or add a purchase order to begin.</p>
+            </div>
+
+            <div id="order-details-container" class="order-details hidden">
+              <div class="order-meta-bar">
+                <div class="meta-pair"><span class="meta-k">Supplier</span> <strong id="meta-supplier">-</strong></div>
+                <div class="meta-pair"><span class="meta-k">PO</span> <strong class="mono" id="meta-po">-</strong></div>
+                <div class="meta-pair"><span class="meta-k">Progress</span> <strong class="mono" id="meta-progress">0/0</strong></div>
+              </div>
+
+              <div class="table-wrap">
+                <table class="receiving-table">
+                  <thead>
+                    <tr>
+                      <th>Status</th>
+                      <th>Item</th>
+                      <th class="num">Ordered</th>
+                      <th class="num">Invoiced</th>
+                      <th class="num">Received</th>
+                      <th class="num">Damaged</th>
+                      <th class="num">Missing</th>
+                      <th class="num">Unit price</th>
+                    </tr>
+                  </thead>
+                  <tbody id="items-table-body">
+                    <!-- Dynamically populated -->
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Live Discrepancy & Reconciliation Counter -->
+          <section class="card panel">
+            <div class="panel-header">
+              <h2>Reconciliation and debit note</h2>
+              <span class="badge" id="reconciliation-badge">Ready</span>
+            </div>
+
+            <div class="metrics-grid">
+              <div class="metric-card metric-received">
+                <span class="metric-label">Accepted good stock</span>
+                <span class="metric-val" id="metric-accepted-val">₹0.00</span>
+              </div>
+              <div class="metric-card metric-damaged">
+                <span class="metric-label">Damaged / rejected</span>
+                <span class="metric-val" id="metric-damaged-cost">₹0.00</span>
+              </div>
+              <div class="metric-card metric-shortage">
+                <span class="metric-label">Missing / shortage</span>
+                <span class="metric-val" id="metric-shortage-cost">₹0.00</span>
+              </div>
+            </div>
+
+            <div class="debit-note-preview" id="debit-note-box">
+              <div class="debit-header">
+                <span class="debit-title">Supplier debit note deduction</span>
+                <span class="debit-amount" id="debit-amount">₹0.00</span>
+              </div>
+              <div class="debit-note-sub" id="debit-reason">No deductions calculated yet</div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Historical GRNs Section -->
+      <section class="card panel historical-section">
+        <div class="panel-header">
+          <h2>Generated Goods Received Notes</h2>
+          <button id="btn-refresh-grns" class="btn btn-sm" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10" />
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+            </svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+        <div id="grn-list-empty" class="empty-state">
+          No GRNs recorded yet. Complete a voice delivery inspection above to generate one.
+        </div>
+        <div class="table-wrap">
+          <table class="receiving-table hidden" id="grn-table">
+            <thead>
+              <tr>
+                <th>GRN number</th>
+                <th>PO number</th>
+                <th>Supplier</th>
+                <th>Date</th>
+                <th class="num">Accepted value</th>
+                <th class="num">Discrepancy</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="grn-table-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- Modal: Add Purchase Order -->
+    <div id="modal-po" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-po-title">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h3 id="modal-po-title">Create purchase order</h3>
+          <button id="btn-close-modal" class="btn-close" type="button" aria-label="Close modal">&times;</button>
+        </div>
+        <form id="form-create-po">
+          <div class="form-row">
+            <div class="form-group">
+              <label for="po-input-number">PO number</label>
+              <input type="text" id="po-input-number" required placeholder="PO-101" />
+            </div>
+            <div class="form-group">
+              <label for="po-input-supplier">Supplier name</label>
+              <input type="text" id="po-input-supplier" required placeholder="Sri Murugan Traders" />
+            </div>
+          </div>
+
+          <h4 class="modal-section-label">Line items</h4>
+          <div id="po-items-list">
+            <div class="po-item-row">
+              <input type="text" placeholder="Item name (e.g. Ponni Rice 25kg)" class="item-name-input" required />
+              <input type="number" placeholder="Qty" class="item-qty-input" min="1" step="any" required />
+              <select class="item-unit-input">
+                <option value="bag">bag / மூட்டை</option>
+                <option value="kg">kg / கிலோ</option>
+                <option value="box">box / பெட்டி</option>
+                <option value="packet">packet / பாக்கெட்</option>
+                <option value="litre">litre / லிட்டர்</option>
+                <option value="piece">piece / எண்ணிக்கை</option>
+              </select>
+              <input type="number" placeholder="Unit price (₹)" class="item-price-input" min="0" step="any" required />
+            </div>
+          </div>
+          <button type="button" id="btn-add-po-row" class="btn btn-sm">+ Add item</button>
+
+          <div class="modal-actions">
+            <button type="button" id="btn-cancel-po" class="btn btn-secondary">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save purchase order</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: Add Supplier Invoice -->
+    <div id="modal-invoice" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-inv-title">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h3 id="modal-inv-title">Register supplier invoice</h3>
+          <button id="btn-close-invoice" class="btn-close" type="button" aria-label="Close modal">&times;</button>
+        </div>
+        <form id="form-create-invoice">
+          <div class="form-row">
+            <div class="form-group">
+              <label for="inv-input-number">Invoice number</label>
+              <input type="text" id="inv-input-number" required placeholder="INV-8821" />
+            </div>
+            <div class="form-group">
+              <label for="inv-input-po">PO reference</label>
+              <input type="text" id="inv-input-po" required placeholder="PO-501" />
+            </div>
+          </div>
+          <div class="form-group form-group-spaced">
+            <label for="inv-input-supplier">Supplier name</label>
+            <input type="text" id="inv-input-supplier" required placeholder="Sri Murugan Traders" />
+          </div>
+
+          <h4 class="modal-section-label">Invoiced items</h4>
+          <div id="inv-items-list">
+            <div class="po-item-row">
+              <input type="text" placeholder="Item name" class="item-name-input" required />
+              <input type="number" placeholder="Invoiced qty" class="item-qty-input" min="1" step="any" required />
+              <select class="item-unit-input">
+                <option value="bag">bag / மூட்டை</option>
+                <option value="kg">kg / கிலோ</option>
+                <option value="box">box / பெட்டி</option>
+                <option value="packet">packet / பாக்கெட்</option>
+                <option value="litre">litre / லிட்டர்</option>
+                <option value="piece">piece / எண்ணிக்கை</option>
+              </select>
+              <input type="number" placeholder="Billed price (₹)" class="item-price-input" min="0" step="any" required />
+            </div>
+          </div>
+          <button type="button" id="btn-add-inv-row" class="btn btn-sm">+ Add item</button>
+
+          <div class="modal-actions">
+            <button type="button" id="btn-cancel-invoice" class="btn btn-secondary">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save invoice</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: Report Viewer Frame -->
+    <div id="modal-report" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-report-title">
+      <div class="modal-content modal-report-content">
+        <div class="modal-header">
+          <h3 id="modal-report-title">GRN and discrepancy verification</h3>
+          <div class="report-modal-actions">
+            <button id="btn-print-report" class="btn btn-sm btn-primary" type="button">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 6 2 18 2 18 9" />
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                <rect x="6" y="14" width="12" height="8" />
+              </svg>
+              <span>Print</span>
+            </button>
+            <button id="btn-close-report" class="btn-close" type="button" aria-label="Close modal">&times;</button>
+          </div>
+        </div>
+        <iframe id="report-iframe" class="report-iframe" title="Goods Received Note Report"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+# Python virtual environments & cache
+venv/
+.venv/
+__pycache__/
+.pytest_cache/
+
+# Local runtime SQLite database
+truth_checker.db
+*.db
+*.sqlite
+*.sqlite3
+
+# Environment & secrets
+.env*
+!.env.example
+
+# Temporary screenshots & test artifacts
+*.png
+*.mp4
+unslop-story/
