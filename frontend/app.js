@@ -90,6 +90,14 @@ document.addEventListener("DOMContentLoaded", () => {
     currentLanguage = e.target.value;
     if (speechRecognition) {
       speechRecognition.lang = currentLanguage;
+      // Restart active recognizer so Chrome applies the new language without losing currentSessionId
+      if (isRecognitionActive) {
+        try {
+          speechRecognition.stop();
+        } catch (err) {
+          console.warn("Language restart error:", err);
+        }
+      }
     }
   });
 
@@ -248,10 +256,19 @@ function initSpeechRecognition() {
 
   speechRecognition.onerror = (event) => {
     console.warn("Speech recognition error:", event.error);
-    if (event.error === "not-allowed") {
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
       liveTranscriptEl.textContent = "Microphone access denied. Please allow microphone permission.";
       isRecognitionActive = false;
       micBtn.classList.remove("active");
+      setVoiceState("ready", "Mic blocked");
+    } else if (event.error === "audio-capture") {
+      liveTranscriptEl.textContent = "No microphone detected. Check audio input device.";
+      isRecognitionActive = false;
+      micBtn.classList.remove("active");
+      setVoiceState("ready", "No mic");
+    } else if (event.error === "network") {
+      liveTranscriptEl.textContent = "Speech network error. Retrying while keeping session...";
+      setVoiceState("clarification", "Reconnecting");
     }
   };
 
