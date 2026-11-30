@@ -147,5 +147,5 @@ def test_full_conversational_receiving_flow():
     html_resp = client.get(f"/api/grns/{grn_id}/html")
     assert html_resp.status_code == 200
     assert "Goods Received Note" in html_resp.text
-    assert "Debit Note Required: ₹20,000.00" in html_resp.text
+    assert "Debit Note: ₹20,000.00" in html_resp.text or "Proposed Supplier Debit Note: ₹20,000.00" in html_resp.text
     assert "Sri Murugan Traders" in html_resp.text

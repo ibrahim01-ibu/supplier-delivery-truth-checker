@@ -28,8 +28,9 @@ def generate_grn_html(
             <td style="text-align: right;">{item.po_qty:g} {item.unit}</td>
             <td style="text-align: right;">{item.invoiced_qty:g} {item.unit}</td>
             <td style="text-align: right;">{item.received_qty:g} {item.unit}</td>
+            <td style="text-align: right; color: #9333ea; font-weight: bold;">{item.invoice_overbilled_qty:g}</td>
             <td style="text-align: right; color: #b91c1c; font-weight: bold;">{item.damaged_qty:g}</td>
-            <td style="text-align: right; color: #c2410c; font-weight: bold;">{item.missing_qty:g}</td>
+            <td style="text-align: right; color: #c2410c; font-weight: bold;">{item.physical_shortage_qty:g}</td>
             <td style="text-align: right; font-weight: bold; color: #15803d;">{item.accepted_qty:g}</td>
             <td style="text-align: right;">₹{item.invoiced_unit_price:,.2f}</td>
             <td style="text-align: right;">₹{item.accepted_value:,.2f}</td>
@@ -252,7 +253,7 @@ def generate_grn_html(
             </div>
         </div>
 
-        {"<div class='debit-note-alert'><h3>⚠️ Official Debit Note Required: ₹" + f"{summary.suggested_debit_note_amount:,.2f}" + "</h3><p>Direct supplier deduction calculated for shortage (₹" + f"{summary.total_shortage_cost:,.2f}" + ") and damaged goods rejected at dock (₹" + f"{summary.total_damage_cost:,.2f}" + ").</p></div>" if not summary.is_clean_delivery else ""}
+        {"<div class='debit-note-alert'><h3>⚠️ Proposed Supplier Debit Note: ₹" + f"{summary.suggested_debit_note_amount:,.2f}" + "</h3><p>Discrepancy breakdown: invoice overbilling (₹" + f"{summary.total_invoice_overbilling_cost:,.2f}" + "), physical shortage vs PO (₹" + f"{summary.total_physical_shortage_cost:,.2f}" + "), and damaged goods rejected at dock (₹" + f"{summary.total_damage_cost:,.2f}" + ").</p></div>" if not summary.is_clean_delivery else ""}
 
         <div class="table-scroll">
         <table>
@@ -263,6 +264,7 @@ def generate_grn_html(
                     <th style="text-align: right;">PO Qty</th>
                     <th style="text-align: right;">Inv Qty</th>
                     <th style="text-align: right;">Rec Qty</th>
+                    <th style="text-align: right;">Overbilled</th>
                     <th style="text-align: right;">Damaged</th>
                     <th style="text-align: right;">Missing</th>
                     <th style="text-align: right;">Accepted</th>
@@ -284,9 +286,13 @@ def generate_grn_html(
                     <span>Invoiced / Billed Amount:</span>
                     <span>₹{summary.total_invoiced_value:,.2f}</span>
                 </div>
+                <div class="calc-row" style="color: #9333ea;">
+                    <span>Invoice Overbilling Deductions:</span>
+                    <span>- ₹{summary.total_invoice_overbilling_cost:,.2f}</span>
+                </div>
                 <div class="calc-row" style="color: #c2410c;">
-                    <span>Shortage Deductions:</span>
-                    <span>- ₹{summary.total_shortage_cost:,.2f}</span>
+                    <span>Physical Shortage Deductions:</span>
+                    <span>- ₹{summary.total_physical_shortage_cost:,.2f}</span>
                 </div>
                 <div class="calc-row" style="color: #b91c1c;">
                     <span>Damaged / Rejected Deductions:</span>
@@ -297,7 +303,7 @@ def generate_grn_html(
                     <span>₹{summary.total_accepted_value:,.2f}</span>
                 </div>
                 <div class="calc-row" style="font-weight: 600; color: #b91c1c; border-top: 1px dashed #d1d5db; margin-top: 4px; padding-top: 4px;">
-                    <span>Supplier Debit Note Amount:</span>
+                    <span>Proposed Debit Note Amount:</span>
                     <span>₹{summary.suggested_debit_note_amount:,.2f}</span>
                 </div>
             </div>

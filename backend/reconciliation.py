@@ -37,6 +37,7 @@ class ItemReconciliationResult:
     po_variance_qty: float = 0.0
     invoice_overbilled_qty: float = 0.0
     invoice_overbilling_cost: float = 0.0
+    ordered_uninvoiced_qty: float = 0.0
     physical_shortage_qty: float = 0.0
     physical_shortage_cost: float = 0.0
 
@@ -84,24 +85,28 @@ def reconcile_line_item(
     # 1. PO variance: physical received minus PO ordered (negative = short vs PO)
     po_variance_qty = received_qty - po_qty
     # 2. Invoice overbilling: units billed above PO quantity
-    invoice_overbilled_qty = max(0.0, invoiced_qty - po_qty) if invoiced_qty > 0 else 0.0
-    # 3. Physical shortage: units expected (capped at PO if overbilled) minus received
-    expected_deliverable_qty = min(po_qty, invoiced_qty) if (po_qty > 0 and invoiced_qty > 0) else (invoiced_qty if invoiced_qty > 0 else po_qty)
+    invoice_overbilled_qty = max(0.0, invoiced_qty - po_qty) if (po_qty > 0 and invoiced_qty > 0) else 0.0
+    # 3. Ordered-but-uninvoiced: units ordered on PO but omitted from supplier invoice
+    ordered_uninvoiced_qty = max(0.0, po_qty - invoiced_qty) if (po_qty > 0 and invoiced_qty > 0) else 0.0
+    # 4. Physical shortage (invoiced-and-expected-but-not-received):
+    #    Uses min(po_qty, invoiced_qty) so invoice overbilling is never mixed into physical shortage.
+    expected_deliverable_qty = min(po_qty, invoiced_qty) if (po_qty > 0 and invoiced_qty > 0) else (po_qty if po_qty > 0 else invoiced_qty)
     physical_shortage_qty = max(0.0, expected_deliverable_qty - received_qty)
 
-    # Combined missing vs invoiced baseline (equals invoice_overbilled_qty + physical_shortage_qty when invoiced >= received)
-    baseline_expected_qty = invoiced_qty if invoiced_qty > 0 else po_qty
-    missing_qty = max(0.0, baseline_expected_qty - received_qty)
+    # Physical missing quantity is strictly physical_shortage_qty (never includes invoice overbilling)
+    missing_qty = physical_shortage_qty
     accepted_qty = max(0.0, received_qty - damaged_qty)
 
     # Discrepancy classification
-    has_shortage = missing_qty > 0
+    baseline_expected_qty = invoiced_qty if invoiced_qty > 0 else po_qty
+    has_shortage = physical_shortage_qty > 0
+    has_overbilling = invoice_overbilled_qty > 0
     has_damage = damaged_qty > 0
     is_excess = received_qty > baseline_expected_qty
 
-    if has_shortage and has_damage:
+    if (has_shortage or has_overbilling) and has_damage:
         disc_type = DiscrepancyType.SHORTAGE_AND_DAMAGE
-    elif has_shortage:
+    elif has_shortage or has_overbilling:
         disc_type = DiscrepancyType.SHORTAGE
     elif has_damage:
         disc_type = DiscrepancyType.DAMAGE
@@ -118,17 +123,17 @@ def reconcile_line_item(
     # Cost of overbilling, physical shortage, and damages (no double-counting)
     invoice_overbilling_cost = round_currency(invoice_overbilled_qty * effective_unit_price)
     physical_shortage_cost = round_currency(physical_shortage_qty * effective_unit_price)
-    shortage_cost = round_currency(missing_qty * effective_unit_price)
+    shortage_cost = physical_shortage_cost
     damage_cost = round_currency(damaged_qty * effective_unit_price)
-    total_discrepancy_cost = round_currency(shortage_cost + damage_cost)
+    total_discrepancy_cost = round_currency(invoice_overbilling_cost + physical_shortage_cost + damage_cost)
 
     remarks_parts = []
     if invoice_overbilled_qty > 0:
         remarks_parts.append(f"Invoice overbilled by {invoice_overbilled_qty:g} {unit} (₹{invoice_overbilling_cost:,.2f})")
+    if ordered_uninvoiced_qty > 0:
+        remarks_parts.append(f"Ordered but uninvoiced: {ordered_uninvoiced_qty:g} {unit}")
     if physical_shortage_qty > 0:
         remarks_parts.append(f"Physical shortage of {physical_shortage_qty:g} {unit} (₹{physical_shortage_cost:,.2f})")
-    elif missing_qty > 0:
-        remarks_parts.append(f"Shortage of {missing_qty:g} {unit} (₹{shortage_cost:,.2f})")
     if damaged_qty > 0:
         remarks_parts.append(f"Damaged {damaged_qty:g} {unit} rejected (₹{damage_cost:,.2f})")
     if is_excess:
@@ -159,6 +164,7 @@ def reconcile_line_item(
         po_variance_qty=po_variance_qty,
         invoice_overbilled_qty=invoice_overbilled_qty,
         invoice_overbilling_cost=invoice_overbilling_cost,
+        ordered_uninvoiced_qty=ordered_uninvoiced_qty,
         physical_shortage_qty=physical_shortage_qty,
         physical_shortage_cost=physical_shortage_cost,
     )

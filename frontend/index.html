@@ -1,271 +1,679 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Supplier Delivery Truth Checker - Voice Goods Receiving</title>
+  <title>Supplier Delivery Truth Checker</title>
   <link rel="icon" href="data:," />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+Tamil:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+Tamil:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div class="app-layout">
-    <!-- Top Bar -->
-    <header class="top-header">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 11l3 3L22 4" />
-            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-          </svg>
+  <div id="app-root">
+
+    <!-- ============ PAGE: WELCOME ============ -->
+    <div class="page page-welcome" id="page-welcome">
+      <div class="welcome-container">
+        <div class="welcome-brand">
+          <div class="welcome-logo">
+            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 22l6 6L44 8"/><path d="M42 24v14a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V10a4 4 0 0 1 4-4h22"/></svg>
+          </div>
+          <h1 class="welcome-title">Supplier Delivery<br>Truth Checker</h1>
         </div>
-        <div class="brand-text">
-          <h1 class="logo-title">Supplier Delivery Truth Checker</h1>
-          <p class="logo-sub">Voice-controlled goods receiving and supplier accountability</p>
+        <p class="welcome-tagline">Your deliveries. Your voice. Verified.</p>
+        <p class="welcome-desc">Record incoming goods, verify discrepancies, and control your workspace using natural speech.</p>
+        <div class="welcome-actions">
+          <button class="btn btn-primary btn-lg" id="btn-welcome-start" type="button">Get Started</button>
+          <button class="btn btn-ghost btn-lg" id="btn-welcome-how" type="button">See How It Works</button>
+        </div>
+        <div class="welcome-visual" aria-hidden="true">
+          <div class="welcome-float welcome-float-1">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+          </div>
+          <div class="welcome-float welcome-float-2">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          </div>
+          <div class="welcome-float welcome-float-3">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          </div>
         </div>
       </div>
+    </div>
 
-      <div class="header-controls">
-        <div class="lang-toggle-group">
-          <label for="lang-select">Language / மொழி</label>
-          <select id="lang-select" class="dropdown-styled">
-            <option value="en-IN">English (India)</option>
-            <option value="ta-IN">தமிழ் (Tamil)</option>
-          </select>
+    <!-- ============ PAGE: ONBOARDING ============ -->
+    <div class="page page-onboarding hidden" id="page-onboarding">
+      <div class="onboarding-container">
+        <div class="onboarding-progress">
+          <div class="onboarding-dot active" data-step="0"></div>
+          <div class="onboarding-dot" data-step="1"></div>
+          <div class="onboarding-dot" data-step="2"></div>
         </div>
-        <div class="header-actions">
-          <button id="btn-new-po" class="btn btn-secondary" type="button">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="12" y1="5" x2="12" y2="19" />
-              <line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-            <span>Add Purchase Order</span>
-          </button>
-          <button id="btn-new-invoice" class="btn btn-secondary" type="button">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="16" y1="13" x2="8" y2="13" />
-              <line x1="16" y1="17" x2="8" y2="17" />
-            </svg>
-            <span>Add Supplier Invoice</span>
-          </button>
+        <div class="onboarding-slides">
+          <div class="onboarding-slide active" data-slide="0">
+            <div class="onboarding-icon">
+              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2"><path d="M24 4a6 6 0 0 0-6 6v16a6 6 0 0 0 12 0V10a6 6 0 0 0-6-6z"/><path d="M38 20v6a14 14 0 0 1-28 0v-6"/><line x1="24" y1="40" x2="24" y2="46"/><line x1="16" y1="46" x2="32" y2="46"/></svg>
+            </div>
+            <span class="onboarding-step-label">Step 1 · Receive by speaking</span>
+            <h2 class="onboarding-title">Your voice records the delivery.</h2>
+            <p class="onboarding-text">Speak supplier, item, quantity, shortage, and damage details using Tamil-English code-mixed speech. The system checks the PO and invoice, asks for clarification if needed, and prepares a GRN for your confirmation.</p>
+            <div class="onboarding-example">“I received 45 boxes. Five are damaged.”</div>
+          </div>
+          <div class="onboarding-slide" data-slide="1">
+            <div class="onboarding-icon">
+              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="36" height="36" rx="4"/><line x1="6" y1="18" x2="42" y2="18"/><line x1="18" y1="6" x2="18" y2="42"/><path d="M26 28l4 4 8-8"/></svg>
+            </div>
+            <span class="onboarding-step-label">Step 2 · Control your workspace</span>
+            <h2 class="onboarding-title">Your entire workspace responds to voice.</h2>
+            <p class="onboarding-text">The microphone is available on every page. Global navigation commands run outside an active receiving session; during active receiving, the receiving workflow retains priority.</p>
+            <div class="onboarding-chips">
+              <span class="cmd-chip">“Open home.”</span>
+              <span class="cmd-chip">“Open delivery history.”</span>
+              <span class="cmd-chip">“Show latest GRN.”</span>
+              <span class="cmd-chip">“Download the latest report.”</span>
+              <span class="cmd-chip">“Switch to dark mode.”</span>
+              <span class="cmd-chip">“Help.”</span>
+            </div>
+          </div>
+          <div class="onboarding-slide" data-slide="2">
+            <div class="onboarding-icon">
+              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2"><path d="M28 4H12a4 4 0 0 0-4 4v32a4 4 0 0 0 4 4h24a4 4 0 0 0 4-4V16z"/><polyline points="28 4 28 16 40 16"/><line x1="32" y1="26" x2="16" y2="26"/><line x1="32" y1="34" x2="16" y2="34"/></svg>
+            </div>
+            <span class="onboarding-step-label">Step 3 · Shake to activate</span>
+            <h2 class="onboarding-title">Your phone can wake the microphone.</h2>
+            <p class="onboarding-text">Optionally shake a supported phone to start global listening. It is disabled by default, may require motion permission, and never approves, submits, confirms, or downloads anything. The microphone button always remains available.</p>
+            <button class="btn btn-sm btn-ghost onboarding-config-btn" id="btn-onboard-configure-voice" type="button">Configure voice controls</button>
+          </div>
+        </div>
+        <div class="onboarding-actions">
+          <button class="btn btn-ghost" id="btn-onboard-back" type="button" disabled>Back</button>
+          <button class="btn btn-primary" id="btn-onboard-next" type="button">Continue</button>
+          <button class="btn btn-ghost" id="btn-onboard-skip" type="button">Skip</button>
         </div>
       </div>
-    </header>
+    </div>
 
-    <!-- Main Workspace -->
-    <main class="main-content">
-      <div class="workspace-grid">
-        <!-- Left / Top: Voice Receiving Desk -->
-        <section class="voice-hud-card" id="voice-hud-card" data-voice-state="ready">
-          <div class="voice-status-strip">
-            <div class="status-indicator">
-              <span id="mic-status-dot" class="dot dot-idle" aria-hidden="true"></span>
-              <span id="mic-status-label" class="status-label">Ready</span>
+    <!-- ============ MAIN APP SHELL ============ -->
+    <div class="app-shell hidden" id="app-shell">
+      <!-- Desktop Sidebar -->
+      <nav class="sidebar" id="sidebar">
+        <div class="sidebar-brand">
+          <div class="sidebar-logo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          </div>
+          <span class="sidebar-brand-text">SDTC</span>
+        </div>
+        <div class="sidebar-nav">
+          <button class="sidebar-item active" data-nav="home" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            <span>Home</span>
+          </button>
+          <button class="sidebar-item" data-nav="receive" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <span>Receive</span>
+          </button>
+          <button class="sidebar-item" data-nav="deliveries" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>Deliveries</span>
+          </button>
+          <button class="sidebar-item" data-nav="impact" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span>Impact</span>
+          </button>
+        </div>
+        <div class="sidebar-bottom">
+          <button class="sidebar-item" data-nav="settings" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Top Bar (mobile + desktop) -->
+      <header class="top-bar" id="top-bar">
+        <div class="top-bar-left">
+          <div class="top-bar-brand">
+            <div class="top-bar-logo">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
             </div>
-            <div class="status-badges-right">
-              <span class="asr-badge" id="asr-engine-badge">ASR: Checking</span>
-              <div class="session-badge" id="session-badge">Session idle</div>
+            <span class="top-bar-title">Supplier Delivery Truth Checker</span>
+          </div>
+        </div>
+        <div class="top-bar-right">
+          <button class="shake-badge hidden" id="shake-active-badge" type="button" title="Shake to Activate is enabled (click to disable)">Shake On</button>
+          <button class="global-mic-pill" id="global-mic-btn" type="button" data-global-state="idle" title="Tap to speak" aria-label="Global voice control: Tap to speak">
+            <span class="global-mic-dot" aria-hidden="true"></span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span class="global-mic-label" id="global-mic-state-label">Idle</span>
+          </button>
+          <span class="workspace-badge">Demo Workspace</span>
+          <button class="top-bar-btn" id="btn-topbar-settings" type="button" aria-label="Settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Global Voice Status / Feedback Bar -->
+      <div class="global-voice-banner hidden" id="global-voice-banner" role="status" aria-live="polite">
+        <div class="global-voice-banner-content">
+          <span class="global-voice-tag" id="global-voice-tag">Voice</span>
+          <span class="global-voice-msg" id="global-voice-msg"></span>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-global-voice-close" type="button" aria-label="Dismiss voice banner">&times;</button>
+      </div>
+
+      <!-- Main Content Area -->
+      <main class="main-area" id="main-area">
+
+        <!-- ===== SECTION: HOME DASHBOARD ===== -->
+        <section class="page-section" id="section-home">
+          <div class="section-header">
+            <div>
+              <h1 class="page-title" id="dashboard-greeting">Your deliveries. Your voice. Verified.</h1>
+              <p class="page-subtitle">Demo Workspace — Record incoming goods, verify discrepancies, and control your workspace using natural speech.</p>
             </div>
           </div>
 
-          <!-- Voice State Stepper -->
-          <div class="voice-state-bar" aria-label="Voice workflow state">
-            <span class="state-chip is-active" data-state-chip="ready">Ready</span>
-            <span class="state-chip" data-state-chip="listening">Listening</span>
-            <span class="state-chip" data-state-chip="processing">Processing</span>
-            <span class="state-chip" data-state-chip="clarification">Clarification</span>
-            <span class="state-chip" data-state-chip="verification">Verification</span>
-            <span class="state-chip" data-state-chip="completed">Completed</span>
-          </div>
-
-          <!-- Spoken Prompt Box -->
-          <div class="prompt-box" id="prompt-container" role="status" aria-live="polite">
-            <div class="speaker-icon" aria-hidden="true">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-              </svg>
-            </div>
-            <div class="prompt-content">
-              <div class="prompt-sub" id="prompt-sub">System prompt</div>
-              <div class="prompt-text" id="prompt-main">Tap Start Receiving and speak the supplier name or PO number</div>
+          <!-- One-time "What's New" banner for existing v1 users -->
+          <div class="dash-card whats-new-card hidden" id="whats-new-voice-card">
+            <div class="whats-new-body">
+              <div>
+                <span class="whats-new-badge">New: Global Voice Control</span>
+                <p>Tap the top microphone on any page to navigate, open or download GRN reports, switch themes, or enable optional phone shake-to-activate in Settings.</p>
+              </div>
+              <div class="whats-new-actions">
+                <button class="btn btn-sm btn-primary" id="btn-whats-new-settings" type="button">Voice Controls</button>
+                <button class="btn btn-sm btn-ghost" id="btn-whats-new-dismiss" type="button">Got it</button>
+              </div>
             </div>
           </div>
 
-          <!-- Live Transcript & Voice Dock (Sticky on Mobile) -->
-          <div class="voice-dock" id="voice-dock">
-            <div class="mic-centerpiece">
-              <button id="mic-btn" class="mic-action-btn" type="button" title="Toggle continuous voice input" aria-label="Toggle continuous voice input">
-                <svg class="mic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                  <line x1="12" y1="19" x2="12" y2="23" />
-                  <line x1="8" y1="23" x2="16" y2="23" />
-                </svg>
-              </button>
-              <div class="transcript-block">
-                <span class="transcript-label">Heard</span>
-                <div class="live-transcript" id="live-transcript">Waiting for speech</div>
+          <div class="dashboard-grid">
+            <!-- Primary CTA -->
+            <div class="dash-card dash-cta">
+              <div class="dash-cta-content">
+                <h2>Start a delivery inspection</h2>
+                <p>Tap the microphone to control any page using voice, or start a receiving inspection below.</p>
+                <div class="dash-voice-chips">
+                  <span class="cmd-chip">“Open delivery history.”</span>
+                  <span class="cmd-chip">“Show my latest GRN.”</span>
+                  <span class="cmd-chip">“Download the latest report.”</span>
+                </div>
+                <button class="btn btn-primary btn-lg" id="btn-dash-receive" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                  Start Receiving
+                </button>
+              </div>
+              <div class="dash-cta-visual" aria-hidden="true">
+                <div class="dash-cta-ring"></div>
               </div>
             </div>
 
-            <div class="action-buttons-strip">
-              <button id="btn-start-session" class="btn btn-primary" type="button">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polygon points="5 3 19 12 5 21 5 3" />
-                </svg>
-                <span>Start Voice Receiving</span>
-              </button>
-              <button id="btn-view-grn" class="btn btn-success hidden" type="button">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                  <polyline points="14 2 14 8 20 8" />
-                </svg>
-                <span>View Generated GRN</span>
-              </button>
-              <button id="btn-toggle-text" class="btn btn-secondary btn-icon-compact" type="button" title="Text fallback if microphone is unavailable" aria-label="Toggle text fallback input">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="2" y="4" width="20" height="16" rx="2" />
-                  <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10" />
-                </svg>
-              </button>
+            <!-- Recent GRNs -->
+            <div class="dash-card">
+              <div class="dash-card-header">
+                <h3>Recent deliveries</h3>
+                <button class="btn btn-sm btn-ghost" id="btn-dash-all-deliveries" type="button">View all</button>
+              </div>
+              <div class="dash-card-body" id="dash-recent-grns">
+                <div class="empty-state-compact">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                  <p>No deliveries recorded yet.</p>
+                  <button class="btn btn-sm btn-primary" id="btn-dash-first" type="button">Start your first delivery</button>
+                </div>
+              </div>
             </div>
 
-            <form id="text-fallback-row" class="text-fallback-row hidden">
-              <input type="text" id="fallback-text-input" placeholder="Fallback: type spoken command (e.g. 50 bag வந்திருக்கு, 5 damage)" aria-label="Fallback text command" />
-              <button type="submit" id="btn-send-text" class="btn btn-secondary btn-sm">Send</button>
-            </form>
-          </div>
+            <!-- Quick Actions -->
+            <div class="dash-card">
+              <div class="dash-card-header">
+                <h3>Quick actions</h3>
+              </div>
+              <div class="dash-actions-grid">
+                <button class="dash-action-btn" id="btn-dash-add-supplier" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+                  <span>Add Supplier</span>
+                </button>
+                <button class="dash-action-btn" id="btn-dash-add-po" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                  <span>Add Purchase Order</span>
+                </button>
+                <button class="dash-action-btn" id="btn-dash-add-invoice" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                  <span>Add Supplier Invoice</span>
+                </button>
+              </div>
+            </div>
 
-          <!-- Spoken Quick Commands Reference -->
-          <div class="voice-hints">
-            <span class="hint-title">Spoken commands</span>
-            <div class="hint-list">
-              <span class="hint-tag">“Start receiving” / “சரக்கு எடுக்கலாம்”</span>
-              <span class="hint-tag">“45 received, 5 damaged” / “நாப்பத்தி அஞ்சு வந்தது, ஐந்து சேதம்”</span>
-              <span class="hint-tag">“Confirm” / “சரி” / “ஆமாம்”</span>
-              <span class="hint-tag">“No, 48 received” / “தவறு”</span>
+            <!-- How it works -->
+            <div class="dash-card dash-info">
+              <h3>How voice receiving works</h3>
+              <div class="dash-steps">
+                <div class="dash-step"><span class="dash-step-num">1</span><span>Speak the supplier name or PO number</span></div>
+                <div class="dash-step"><span class="dash-step-num">2</span><span>Report quantities, damage and missing items</span></div>
+                <div class="dash-step"><span class="dash-step-num">3</span><span>Review discrepancies and confirm GRN</span></div>
+              </div>
             </div>
           </div>
         </section>
 
-        <!-- Right / Middle: Inspection Trail & Reconciliation -->
-        <div class="review-column">
-          <!-- Active Order & Three-Way Verification Trail -->
-          <section class="card panel">
-            <div class="panel-header">
-              <div class="panel-title-group">
-                <h2 id="order-title">Active receiving inspection</h2>
-                <span class="trail-caption">Ordered → Invoiced → Received</span>
+        <!-- ===== SECTION: VOICE RECEIVING ===== -->
+        <section class="page-section hidden" id="section-receive">
+          <div class="receive-layout">
+            <!-- Voice HUD -->
+            <div class="voice-hud-card" id="voice-hud-card" data-voice-state="ready">
+              <div class="voice-status-strip">
+                <div class="status-indicator">
+                  <span id="mic-status-dot" class="dot dot-idle" aria-hidden="true"></span>
+                  <span id="mic-status-label" class="status-label">Ready</span>
+                </div>
+                <div class="status-badges-right">
+                  <span class="asr-badge" id="asr-engine-badge">ASR: Checking</span>
+                  <div class="session-badge" id="session-badge">Session idle</div>
+                </div>
               </div>
-              <span class="step-indicator" id="step-indicator">Not started</span>
+
+              <div class="voice-state-bar" aria-label="Voice workflow state">
+                <span class="state-chip is-active" data-state-chip="ready">Ready</span>
+                <span class="state-chip" data-state-chip="listening">Listening</span>
+                <span class="state-chip" data-state-chip="processing">Processing</span>
+                <span class="state-chip" data-state-chip="clarification">Clarification</span>
+                <span class="state-chip" data-state-chip="verification">Verification</span>
+                <span class="state-chip" data-state-chip="completed">Completed</span>
+              </div>
+
+              <div class="prompt-box" id="prompt-container" role="status" aria-live="polite">
+                <div class="speaker-icon" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                </div>
+                <div class="prompt-content">
+                  <div class="prompt-sub" id="prompt-sub">System prompt</div>
+                  <div class="prompt-text" id="prompt-main">Tap Start Receiving and speak the supplier name or PO number</div>
+                </div>
+              </div>
+
+              <!-- Mic Control Center -->
+              <div class="mic-center">
+                <div class="mic-ring-wrap">
+                  <div class="mic-ring" id="mic-ring"></div>
+                  <button id="mic-btn" class="mic-action-btn" type="button" title="Toggle continuous voice input" aria-label="Toggle continuous voice input">
+                    <svg class="mic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                  </button>
+                </div>
+                <div class="transcript-block">
+                  <span class="transcript-label">Heard</span>
+                  <div class="live-transcript" id="live-transcript">Waiting for speech</div>
+                </div>
+              </div>
+
+              <div class="action-buttons-strip">
+                <button id="btn-start-session" class="btn btn-primary" type="button">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                  <span>Start Voice Receiving</span>
+                </button>
+                <button id="btn-view-grn" class="btn btn-success hidden" type="button">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                  <span>View Generated GRN</span>
+                </button>
+                <button id="btn-toggle-text" class="btn btn-ghost btn-icon-compact" type="button" title="Text fallback if microphone is unavailable" aria-label="Toggle text fallback input">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
+                </button>
+              </div>
+
+              <form id="text-fallback-row" class="text-fallback-row hidden">
+                <input type="text" id="fallback-text-input" placeholder="Type spoken command (e.g. 50 bag வந்திருக்கு, 5 damage)" aria-label="Fallback text command" />
+                <button type="submit" id="btn-send-text" class="btn btn-primary btn-sm">Send</button>
+              </form>
+
+              <div class="voice-hints">
+                <span class="hint-title">Spoken commands</span>
+                <div class="hint-list">
+                  <span class="hint-tag">"Start receiving" / "சரக்கு எடுக்கலாம்"</span>
+                  <span class="hint-tag">"45 received, 5 damaged"</span>
+                  <span class="hint-tag">"Confirm" / "சரி" / "ஆமாம்"</span>
+                  <span class="hint-tag">"No, 48 received" / "தவறு"</span>
+                </div>
+              </div>
             </div>
 
-            <div id="empty-state" class="empty-state">
-              <p>No active receiving session. Start voice receiving or add a purchase order to begin.</p>
+            <!-- Inspection & Reconciliation Column -->
+            <div class="review-column">
+              <div class="card panel">
+                <div class="panel-header">
+                  <div class="panel-title-group">
+                    <h2 id="order-title">Active receiving inspection</h2>
+                    <span class="trail-caption">Ordered → Invoiced → Received</span>
+                  </div>
+                  <span class="step-indicator" id="step-indicator">Not started</span>
+                </div>
+
+                <div id="empty-state" class="empty-state">
+                  <p>No active receiving session. Start voice receiving or add a purchase order to begin.</p>
+                </div>
+
+                <div id="order-details-container" class="order-details hidden">
+                  <div class="order-meta-bar">
+                    <div class="meta-pair"><span class="meta-k">Supplier</span> <strong id="meta-supplier">-</strong></div>
+                    <div class="meta-pair"><span class="meta-k">PO</span> <strong class="mono" id="meta-po">-</strong></div>
+                    <div class="meta-pair"><span class="meta-k">Progress</span> <strong class="mono" id="meta-progress">0/0</strong></div>
+                  </div>
+                  <div class="table-wrap">
+                    <table class="receiving-table">
+                      <thead><tr>
+                        <th>Status</th><th>Item</th><th class="num">Ordered</th><th class="num">Invoiced</th><th class="num">Received</th><th class="num">Damaged</th><th class="num">Missing</th><th class="num">Unit price</th>
+                      </tr></thead>
+                      <tbody id="items-table-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card panel">
+                <div class="panel-header">
+                  <h2>Reconciliation and debit note</h2>
+                  <span class="badge" id="reconciliation-badge">Ready</span>
+                </div>
+                <div class="metrics-grid">
+                  <div class="metric-card metric-received">
+                    <span class="metric-label">Accepted good stock</span>
+                    <span class="metric-val" id="metric-accepted-val">₹0.00</span>
+                  </div>
+                  <div class="metric-card metric-damaged">
+                    <span class="metric-label">Damaged / rejected</span>
+                    <span class="metric-val" id="metric-damaged-cost">₹0.00</span>
+                  </div>
+                  <div class="metric-card metric-shortage">
+                    <span class="metric-label">Missing / shortage</span>
+                    <span class="metric-val" id="metric-shortage-cost">₹0.00</span>
+                  </div>
+                </div>
+                <div class="debit-note-preview" id="debit-note-box">
+                  <div class="debit-header">
+                    <span class="debit-title">Supplier debit note deduction</span>
+                    <span class="debit-amount" id="debit-amount">₹0.00</span>
+                  </div>
+                  <div class="debit-note-sub" id="debit-reason">No deductions calculated yet</div>
+                </div>
+              </div>
             </div>
+          </div>
 
-            <div id="order-details-container" class="order-details hidden">
-              <div class="order-meta-bar">
-                <div class="meta-pair"><span class="meta-k">Supplier</span> <strong id="meta-supplier">-</strong></div>
-                <div class="meta-pair"><span class="meta-k">PO</span> <strong class="mono" id="meta-po">-</strong></div>
-                <div class="meta-pair"><span class="meta-k">Progress</span> <strong class="mono" id="meta-progress">0/0</strong></div>
+          <!-- Voice Dock (Mobile sticky) -->
+          <div class="voice-dock" id="voice-dock">
+            <div class="mic-centerpiece">
+              <div class="mic-ring-wrap mic-ring-wrap-dock">
+                <div class="mic-ring" id="mic-ring-dock"></div>
+                <button class="mic-action-btn mic-btn-dock" type="button" aria-label="Toggle voice input (dock)">
+                  <svg class="mic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                </button>
               </div>
-
-              <div class="table-wrap">
-                <table class="receiving-table">
-                  <thead>
-                    <tr>
-                      <th>Status</th>
-                      <th>Item</th>
-                      <th class="num">Ordered</th>
-                      <th class="num">Invoiced</th>
-                      <th class="num">Received</th>
-                      <th class="num">Damaged</th>
-                      <th class="num">Missing</th>
-                      <th class="num">Unit price</th>
-                    </tr>
-                  </thead>
-                  <tbody id="items-table-body">
-                    <!-- Dynamically populated -->
-                  </tbody>
-                </table>
+              <div class="transcript-block">
+                <span class="transcript-label">Heard</span>
+                <div class="live-transcript dock-transcript" id="dock-transcript">Waiting for speech</div>
               </div>
             </div>
-          </section>
+          </div>
+        </section>
 
-          <!-- Live Discrepancy & Reconciliation Counter -->
-          <section class="card panel">
-            <div class="panel-header">
-              <h2>Reconciliation and debit note</h2>
-              <span class="badge" id="reconciliation-badge">Ready</span>
+        <!-- ===== SECTION: DELIVERIES ===== -->
+        <section class="page-section hidden" id="section-deliveries">
+          <div class="section-header">
+            <div>
+              <h1 class="page-title">Delivery History</h1>
+              <p class="page-subtitle">Goods Received Notes from completed inspections</p>
             </div>
+            <button id="btn-refresh-grns" class="btn btn-sm btn-ghost" type="button">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              Refresh
+            </button>
+          </div>
+          <div class="card">
+            <div id="grn-list-empty" class="empty-state">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="empty-state-icon"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              <p>No GRNs recorded yet. Complete a voice delivery inspection to generate one.</p>
+            </div>
+            <div class="table-wrap">
+              <table class="receiving-table hidden" id="grn-table">
+                <thead><tr>
+                  <th>GRN number</th><th>PO number</th><th>Supplier</th><th>Date</th><th class="num">Accepted value</th><th class="num">Discrepancy</th><th>Status</th><th>Action</th>
+                </tr></thead>
+                <tbody id="grn-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
 
-            <div class="metrics-grid">
-              <div class="metric-card metric-received">
-                <span class="metric-label">Accepted good stock</span>
-                <span class="metric-val" id="metric-accepted-val">₹0.00</span>
+        <!-- ===== SECTION: IMPACT ===== -->
+        <section class="page-section hidden" id="section-impact">
+          <div class="section-header">
+            <h1 class="page-title">Make Every Delivery Accountable</h1>
+          </div>
+
+          <div class="impact-intro">
+            <p>Small businesses lose time and money when supplier deliveries do not match what was ordered or invoiced. We aim to make delivery verification easier, more accessible and more accountable through natural voice interaction.</p>
+          </div>
+
+          <div class="impact-section">
+            <h2>The problem we address</h2>
+            <div class="impact-problems">
+              <div class="impact-problem"><strong>Manual verification</strong> — Delivery checking relies on paper lists and memory</div>
+              <div class="impact-problem"><strong>Quantity mismatches</strong> — Ordered, invoiced and received quantities frequently differ</div>
+              <div class="impact-problem"><strong>Damaged inventory</strong> — Damaged goods are recorded inconsistently or not at all</div>
+              <div class="impact-problem"><strong>Invoice discrepancies</strong> — Overbilling goes undetected without systematic comparison</div>
+              <div class="impact-problem"><strong>Inconsistent records</strong> — Receiving records vary between staff and shifts</div>
+              <div class="impact-problem"><strong>Language barriers</strong> — Software interfaces are often English-only, limiting adoption</div>
+            </div>
+          </div>
+
+          <div class="impact-section">
+            <h2>Our mission</h2>
+            <p class="impact-mission">Make accurate supplier delivery verification accessible through natural voice interaction, especially for small businesses and their frontline staff.</p>
+          </div>
+
+          <div class="impact-section">
+            <h2>Milestones</h2>
+            <div class="milestones-timeline">
+              <div class="milestone-item milestone-current">
+                <div class="milestone-marker"><span class="milestone-badge">Current</span></div>
+                <div class="milestone-content">
+                  <h3>Build and Prove</h3>
+                  <ul>
+                    <li>Functional voice-first receiving prototype</li>
+                    <li>Tamil, English and mixed-language interaction</li>
+                    <li>Quantity reconciliation</li>
+                    <li>GRN generation</li>
+                  </ul>
+                </div>
               </div>
-              <div class="metric-card metric-damaged">
-                <span class="metric-label">Damaged / rejected</span>
-                <span class="metric-val" id="metric-damaged-cost">₹0.00</span>
+              <div class="milestone-item">
+                <div class="milestone-marker"><span class="milestone-badge milestone-planned">1–3 months</span></div>
+                <div class="milestone-content">
+                  <h3>Real-World Validation</h3>
+                  <ul>
+                    <li>Pilot with 3–5 wholesale and distribution businesses</li>
+                    <li>Observe real delivery workflows</li>
+                    <li>Measure recording and extraction accuracy</li>
+                    <li>Measure time taken per delivery</li>
+                  </ul>
+                </div>
               </div>
-              <div class="metric-card metric-shortage">
-                <span class="metric-label">Missing / shortage</span>
-                <span class="metric-val" id="metric-shortage-cost">₹0.00</span>
+              <div class="milestone-item">
+                <div class="milestone-marker"><span class="milestone-badge milestone-planned">3–6 months</span></div>
+                <div class="milestone-content">
+                  <h3>Business Integration</h3>
+                  <ul>
+                    <li>Supplier and PO data import</li>
+                    <li>Staff accounts and permissions</li>
+                    <li>Invoice and delivery document handling</li>
+                    <li>Accounting and inventory system integration</li>
+                  </ul>
+                </div>
+              </div>
+              <div class="milestone-item">
+                <div class="milestone-marker"><span class="milestone-badge milestone-planned">6–12 months</span></div>
+                <div class="milestone-content">
+                  <h3>Wider Accessibility</h3>
+                  <ul>
+                    <li>Additional Indian languages</li>
+                    <li>Multi-location business support</li>
+                    <li>Better reporting and analytics</li>
+                    <li>Expansion to more small-business segments</li>
+                  </ul>
+                </div>
               </div>
             </div>
+          </div>
 
-            <div class="debit-note-preview" id="debit-note-box">
-              <div class="debit-header">
-                <span class="debit-title">Supplier debit note deduction</span>
-                <span class="debit-amount" id="debit-amount">₹0.00</span>
+          <div class="impact-section">
+            <h2>Intended impact</h2>
+            <p class="impact-note">These are intended outcomes to be measured during pilot deployments, not proven results.</p>
+            <div class="impact-metrics-grid">
+              <div class="impact-metric-card">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                <h4>Time saved</h4>
+                <p>Measure time spent verifying a supplier delivery</p>
               </div>
-              <div class="debit-note-sub" id="debit-reason">No deductions calculated yet</div>
+              <div class="impact-metric-card">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                <h4>Fewer recording errors</h4>
+                <p>Measure the accuracy of quantities and damage records</p>
+              </div>
+              <div class="impact-metric-card">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                <h4>Financial accountability</h4>
+                <p>Measure verified discrepancies and their financial value</p>
+              </div>
+              <div class="impact-metric-card">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                <h4>Accessibility</h4>
+                <p>Measure whether frontline staff can complete receiving through natural speech</p>
+              </div>
             </div>
-          </section>
-        </div>
-      </div>
+          </div>
+        </section>
 
-      <!-- Historical GRNs Section -->
-      <section class="card panel historical-section">
-        <div class="panel-header">
-          <h2>Generated Goods Received Notes</h2>
-          <button id="btn-refresh-grns" class="btn btn-sm" type="button">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="23 4 23 10 17 10" />
-              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-            </svg>
-            <span>Refresh</span>
-          </button>
-        </div>
-        <div id="grn-list-empty" class="empty-state">
-          No GRNs recorded yet. Complete a voice delivery inspection above to generate one.
-        </div>
-        <div class="table-wrap">
-          <table class="receiving-table hidden" id="grn-table">
-            <thead>
-              <tr>
-                <th>GRN number</th>
-                <th>PO number</th>
-                <th>Supplier</th>
-                <th>Date</th>
-                <th class="num">Accepted value</th>
-                <th class="num">Discrepancy</th>
-                <th>Status</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="grn-table-body"></tbody>
-          </table>
-        </div>
-      </section>
-    </main>
+        <!-- ===== SECTION: SETTINGS ===== -->
+        <section class="page-section hidden" id="section-settings">
+          <div class="section-header">
+            <h1 class="page-title">Settings</h1>
+          </div>
+          <div class="settings-grid">
+            <div class="card settings-card">
+              <h3>Appearance</h3>
+              <div class="setting-row">
+                <label>Theme</label>
+                <div class="theme-toggle-group" id="theme-toggle-group">
+                  <button class="theme-btn active" data-theme-val="light" type="button">Light</button>
+                  <button class="theme-btn" data-theme-val="dark" type="button">Dark</button>
+                  <button class="theme-btn" data-theme-val="system" type="button">System</button>
+                </div>
+              </div>
+            </div>
+            <div class="card settings-card">
+              <h3>Language</h3>
+              <div class="setting-row">
+                <label for="lang-select">Voice language / மொழி</label>
+                <select id="lang-select" class="dropdown-styled">
+                  <option value="en-IN">English (India)</option>
+                  <option value="ta-IN">தமிழ் (Tamil)</option>
+                </select>
+              </div>
+            </div>
+            <div class="card settings-card" id="settings-voice-controls">
+              <h3>Voice Controls</h3>
+              <div class="settings-subsection">
+                <h4>Global Voice Control</h4>
+                <p class="setting-hint">Use the top microphone on any page to navigate, open or download GRN reports, switch themes, or ask for Help.</p>
+                <div class="setting-row">
+                  <label>Manual microphone</label>
+                  <div class="setting-btn-group">
+                    <button class="btn btn-sm btn-primary" id="btn-settings-global-voice" type="button">Activate Mic</button>
+                    <button class="btn btn-sm btn-ghost" id="btn-settings-voice-help" type="button">Voice Help</button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <label>Microphone permission</label>
+                  <span class="setting-value" id="mic-permission-status">Not checked</span>
+                </div>
+                <div class="setting-row">
+                  <label>Supported languages</label>
+                  <span class="setting-value">English, தமிழ், Tanglish</span>
+                </div>
+              </div>
+              <div class="settings-subsection">
+                <h4>Shake to Activate</h4>
+                <div class="setting-row">
+                  <label for="toggle-shake-activate">Shake to Activate</label>
+                  <label class="switch-control">
+                    <input type="checkbox" id="toggle-shake-activate" />
+                    <span id="shake-toggle-label">Disabled</span>
+                  </label>
+                </div>
+                <div class="setting-row hidden" id="row-disable-shake">
+                  <label>Quick disable</label>
+                  <button class="btn btn-sm btn-ghost" id="btn-disable-shake" type="button">Disable shake activation</button>
+                </div>
+                <div class="setting-row">
+                  <label>Motion sensor permission</label>
+                  <span class="setting-value" id="motion-permission-status">Checking...</span>
+                </div>
+                <p class="setting-hint" id="shake-explanation">Optional smartphone gesture (disabled by default) that only starts microphone listening. Requires device motion support; never confirms, submits, or downloads anything. The microphone button remains available regardless of shake settings.</p>
+              </div>
+            </div>
+            <div class="card settings-card">
+              <h3>ASR Configuration</h3>
+              <div class="setting-row">
+                <label>Provider</label>
+                <span class="setting-value" id="settings-asr-provider">Checking...</span>
+              </div>
+              <div class="setting-row">
+                <label>Model</label>
+                <span class="setting-value" id="settings-asr-model">—</span>
+              </div>
+              <div class="setting-row">
+                <label>Mode</label>
+                <span class="setting-value" id="settings-asr-mode">—</span>
+              </div>
+            </div>
+            <div class="card settings-card">
+              <h3>Onboarding</h3>
+              <div class="setting-row">
+                <label>Introduction</label>
+                <button class="btn btn-sm btn-ghost" id="btn-replay-onboarding" type="button">Replay introduction</button>
+              </div>
+            </div>
+            <div class="card settings-card">
+              <h3>About</h3>
+              <p class="setting-about">Supplier Delivery Truth Checker — Voice-first supplier delivery verification for India's small businesses. Built for the Build for Bharat Hackathon.</p>
+              <p class="setting-about-tech">Sarvam Saaras v4 · Tamil + English codemix · FastAPI · SQLite</p>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Mobile Bottom Navigation -->
+      <nav class="bottom-nav" id="bottom-nav">
+        <button class="bottom-nav-item active" data-nav="home" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+          <span>Home</span>
+        </button>
+        <button class="bottom-nav-item" data-nav="receive" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+          <span>Receive</span>
+        </button>
+        <button class="bottom-nav-item" data-nav="deliveries" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span>Deliveries</span>
+        </button>
+        <button class="bottom-nav-item" data-nav="impact" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>Impact</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- ============ MODALS ============ -->
 
     <!-- Modal: Add Purchase Order -->
     <div id="modal-po" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-po-title">
@@ -273,6 +681,16 @@
         <div class="modal-header">
           <h3 id="modal-po-title">Create purchase order</h3>
           <button id="btn-close-modal" class="btn-close" type="button" aria-label="Close modal">&times;</button>
+        </div>
+        <div class="modal-voice-bar" id="po-voice-bar">
+          <button type="button" class="btn btn-sm btn-primary modal-voice-btn" id="btn-po-voice">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span>Voice Fill</span>
+          </button>
+          <div class="modal-voice-status">
+            <div class="modal-voice-prompt" id="po-voice-prompt">Tap Voice Fill to create PO by speaking, or type below.</div>
+            <div class="modal-voice-heard" id="po-voice-heard"></div>
+          </div>
         </div>
         <form id="form-create-po">
           <div class="form-row">
@@ -285,7 +703,6 @@
               <input type="text" id="po-input-supplier" required placeholder="Sri Murugan Traders" />
             </div>
           </div>
-
           <h4 class="modal-section-label">Line items</h4>
           <div id="po-items-list">
             <div class="po-item-row">
@@ -302,10 +719,9 @@
               <input type="number" placeholder="Unit price (₹)" class="item-price-input" min="0" step="any" required />
             </div>
           </div>
-          <button type="button" id="btn-add-po-row" class="btn btn-sm">+ Add item</button>
-
+          <button type="button" id="btn-add-po-row" class="btn btn-sm btn-ghost">+ Add item</button>
           <div class="modal-actions">
-            <button type="button" id="btn-cancel-po" class="btn btn-secondary">Cancel</button>
+            <button type="button" id="btn-cancel-po" class="btn btn-ghost">Cancel</button>
             <button type="submit" class="btn btn-primary">Save purchase order</button>
           </div>
         </form>
@@ -318,6 +734,16 @@
         <div class="modal-header">
           <h3 id="modal-inv-title">Register supplier invoice</h3>
           <button id="btn-close-invoice" class="btn-close" type="button" aria-label="Close modal">&times;</button>
+        </div>
+        <div class="modal-voice-bar" id="inv-voice-bar">
+          <button type="button" class="btn btn-sm btn-primary modal-voice-btn" id="btn-inv-voice">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span>Voice Fill</span>
+          </button>
+          <div class="modal-voice-status">
+            <div class="modal-voice-prompt" id="inv-voice-prompt">Tap Voice Fill to register invoice by speaking, or type below.</div>
+            <div class="modal-voice-heard" id="inv-voice-heard"></div>
+          </div>
         </div>
         <form id="form-create-invoice">
           <div class="form-row">
@@ -334,7 +760,6 @@
             <label for="inv-input-supplier">Supplier name</label>
             <input type="text" id="inv-input-supplier" required placeholder="Sri Murugan Traders" />
           </div>
-
           <h4 class="modal-section-label">Invoiced items</h4>
           <div id="inv-items-list">
             <div class="po-item-row">
@@ -351,29 +776,68 @@
               <input type="number" placeholder="Billed price (₹)" class="item-price-input" min="0" step="any" required />
             </div>
           </div>
-          <button type="button" id="btn-add-inv-row" class="btn btn-sm">+ Add item</button>
-
+          <button type="button" id="btn-add-inv-row" class="btn btn-sm btn-ghost">+ Add item</button>
           <div class="modal-actions">
-            <button type="button" id="btn-cancel-invoice" class="btn btn-secondary">Cancel</button>
+            <button type="button" id="btn-cancel-invoice" class="btn btn-ghost">Cancel</button>
             <button type="submit" class="btn btn-primary">Save invoice</button>
           </div>
         </form>
       </div>
     </div>
 
-    <!-- Modal: Report Viewer Frame -->
+    <!-- Modal: Add Supplier -->
+    <div id="modal-supplier" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-supp-title">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h3 id="modal-supp-title">Add supplier</h3>
+          <button id="btn-close-supplier" class="btn-close" type="button" aria-label="Close modal">&times;</button>
+        </div>
+        <div class="modal-voice-bar" id="supp-voice-bar">
+          <button type="button" class="btn btn-sm btn-primary modal-voice-btn" id="btn-supp-voice">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span>Voice Fill</span>
+          </button>
+          <div class="modal-voice-status">
+            <div class="modal-voice-prompt" id="supp-voice-prompt">Tap Voice Fill to add supplier by speaking, or type below.</div>
+            <div class="modal-voice-heard" id="supp-voice-heard"></div>
+          </div>
+        </div>
+        <form id="form-create-supplier">
+          <div class="form-group form-group-spaced">
+            <label for="supp-input-name">Supplier name</label>
+            <input type="text" id="supp-input-name" required placeholder="Sri Murugan Traders" />
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="supp-input-phone">Phone number (optional)</label>
+              <input type="text" id="supp-input-phone" placeholder="9876543210" />
+            </div>
+            <div class="form-group">
+              <label for="supp-input-gstin">GSTIN (optional)</label>
+              <input type="text" id="supp-input-gstin" placeholder="33AABCU9603R1ZM" />
+            </div>
+          </div>
+          <div class="modal-actions">
+            <button type="button" id="btn-cancel-supplier" class="btn btn-ghost">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save supplier</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: Report Viewer -->
     <div id="modal-report" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-report-title">
       <div class="modal-content modal-report-content">
         <div class="modal-header">
           <h3 id="modal-report-title">GRN and discrepancy verification</h3>
           <div class="report-modal-actions">
+            <button id="btn-download-report" class="btn btn-sm btn-ghost" type="button">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Download
+            </button>
             <button id="btn-print-report" class="btn btn-sm btn-primary" type="button">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="6 9 6 2 18 2 18 9" />
-                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-                <rect x="6" y="14" width="12" height="8" />
-              </svg>
-              <span>Print</span>
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+              Print
             </button>
             <button id="btn-close-report" class="btn-close" type="button" aria-label="Close modal">&times;</button>
           </div>

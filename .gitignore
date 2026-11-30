@@ -2,17 +2,40 @@
 venv/
 .venv/
 __pycache__/
-.pytest_cache/
+*.py[cod]
 
-# Local runtime SQLite database
+# Test, lint, and type caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local runtime SQLite databases
 truth_checker.db
 *.db
 *.sqlite
 *.sqlite3
+*.db-journal
 
 # Environment & secrets
-.env*
+.env
+.env.*
 !.env.example
+
+# Node / build artifacts
+node_modules/
+dist/
+build/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# OS and IDE files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
 
 # Temporary screenshots, recordings & test artifacts
 *.png

@@ -118,3 +118,82 @@ def test_three_way_reconciliation_overbilling_shortage_damage():
     assert res.invoiced_total == 10200.0
     assert res.total_discrepancy_cost == 1000.0
     assert res.accepted_value + res.total_discrepancy_cost == res.invoiced_total
+
+
+def test_reconciliation_po50_inv52_rec45_dam5():
+    """Exact case from smoke test: PO=50, Invoice=52, Received=45, Damaged=5 @ ₹2,000.
+    Must separate invoice overbilling (2) from physical missing vs PO (5), not mix into 7.
+    """
+    res = reconcile_line_item(
+        item_name="Ponni Rice 25kg",
+        unit="bag",
+        po_qty=50,
+        invoiced_qty=52,
+        received_qty=45,
+        damaged_qty=5,
+        po_unit_price=2000.0,
+        invoiced_unit_price=2000.0,
+    )
+    assert res.invoice_overbilled_qty == 2.0
+    assert res.ordered_uninvoiced_qty == 0.0
+    assert res.physical_shortage_qty == 5.0
+    assert res.missing_qty == 5.0
+    assert res.damaged_qty == 5.0
+    assert res.accepted_qty == 40.0
+    assert res.invoice_overbilling_cost == 4000.0
+    assert res.physical_shortage_cost == 10000.0
+    assert res.damage_cost == 10000.0
+    assert res.total_discrepancy_cost == 24000.0
+    assert res.accepted_value == 80000.0
+    assert res.invoiced_total == 104000.0
+    assert res.accepted_value + res.total_discrepancy_cost == res.invoiced_total
+
+
+def test_reconciliation_ordered_but_uninvoiced():
+    """Distinguishes ordered-but-uninvoiced (PO=50, Inv=40 -> 10) from invoiced-but-not-received (40-38=2)."""
+    res = reconcile_line_item(
+        item_name="Toor Dal 25kg",
+        unit="bag",
+        po_qty=50,
+        invoiced_qty=40,
+        received_qty=38,
+        damaged_qty=1,
+        po_unit_price=1500.0,
+        invoiced_unit_price=1500.0,
+    )
+    assert res.ordered_uninvoiced_qty == 10.0
+    assert res.invoice_overbilled_qty == 0.0
+    assert res.physical_shortage_qty == 2.0
+    assert res.missing_qty == 2.0
+    assert res.damaged_qty == 1.0
+    assert res.accepted_qty == 37.0
+    assert res.accepted_value == 37 * 1500.0
+    assert res.total_discrepancy_cost == 3 * 1500.0
+    assert res.accepted_value + res.total_discrepancy_cost == res.invoiced_total
+
+
+def test_grn_html_displays_separate_discrepancy_categories():
+    from backend.grn_report import generate_grn_html
+    summary = reconcile_delivery(
+        po_number="PO-DEMO-1",
+        supplier_name="Sri Murugan Traders",
+        invoice_number="INV-DEMO-1",
+        line_items=[{
+            "item_name": "Ponni Rice 25kg",
+            "unit": "bag",
+            "po_qty": 50,
+            "invoiced_qty": 52,
+            "received_qty": 45,
+            "damaged_qty": 5,
+            "unit_price": 2000.0,
+            "invoiced_unit_price": 2000.0,
+        }],
+    )
+    html = generate_grn_html("GRN-TEST-1", summary)
+    assert "Overbilled" in html
+    assert "Invoice Overbilling Deductions" in html
+    assert "Physical Shortage Deductions" in html
+    assert "Damaged / Rejected Deductions" in html
+    assert "4,000.00" in html
+    assert "10,000.00" in html
+    assert "24,000.00" in html

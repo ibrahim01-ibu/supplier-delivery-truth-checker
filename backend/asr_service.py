@@ -17,6 +17,19 @@ DEFAULT_MODE = "codemix"
 DEFAULT_LANGUAGE = "unknown"
 MAX_AUDIO_BYTES = 15 * 1024 * 1024  # Guardrail for <=30s compressed audio
 
+_REAL_HTTPX_CLIENT = httpx.Client
+_SARVAM_HTTP_CLIENT: Optional[httpx.Client] = None
+
+
+def _get_sarvam_http_client() -> httpx.Client:
+    """Return a shared persistent httpx.Client for Sarvam TCP/TLS connection reuse."""
+    global _SARVAM_HTTP_CLIENT
+    if _SARVAM_HTTP_CLIENT is None or _SARVAM_HTTP_CLIENT.is_closed:
+        _SARVAM_HTTP_CLIENT = _REAL_HTTPX_CLIENT(
+            limits=httpx.Limits(max_keepalive_connections=4, max_connections=10)
+        )
+    return _SARVAM_HTTP_CLIENT
+
 
 @dataclass
 class ASRResult:
@@ -129,12 +142,22 @@ def transcribe_audio_sarvam(
 
     t0 = time.perf_counter()
     try:
-        with httpx.Client(timeout=timeout) as client:
+        if httpx.Client is not _REAL_HTTPX_CLIENT:
+            with httpx.Client(timeout=timeout) as client:
+                resp = client.post(
+                    SARVAM_STT_URL,
+                    headers={"api-subscription-key": api_key},
+                    data=form_data,
+                    files={"file": (filename, audio_bytes, content_type)},
+                )
+        else:
+            client = _get_sarvam_http_client()
             resp = client.post(
                 SARVAM_STT_URL,
                 headers={"api-subscription-key": api_key},
                 data=form_data,
                 files={"file": (filename, audio_bytes, content_type)},
+                timeout=timeout,
             )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 

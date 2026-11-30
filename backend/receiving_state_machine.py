@@ -3,6 +3,7 @@ Guides the receiving employee through the receiving conversation without requiri
 State flow:
 IDLE -> SELECT_SUPPLIER -> CONFIRM_ORDER -> RECEIVING_ITEM -> CONFIRM_ITEM -> REVIEW_SUMMARY -> FINALIZE_GRN
 """
+import time
 from enum import Enum
 from typing import Dict, Any, List, Optional
 from backend.reconciliation import reconcile_delivery, DeliveryReconciliationSummary
@@ -40,6 +41,7 @@ class ReceivingSession:
         
         # Final reconciliation summary
         self.reconciliation_summary: Optional[DeliveryReconciliationSummary] = None
+        self.last_turn_timings: Dict[str, float] = {}
 
     def start_receiving(self) -> Dict[str, Any]:
         self.state = SessionState.SELECT_SUPPLIER
@@ -55,12 +57,29 @@ class ReceivingSession:
             "action": "LISTEN"
         }
 
-    def process_utterance(self, transcript: str, known_suppliers: List[Dict[str, str]], active_pos: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def process_utterance(
+        self,
+        transcript: str,
+        known_suppliers: List[Dict[str, str]],
+        active_pos: List[Dict[str, Any]],
+        parsed_analysis: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """Core state machine transition driven by employee spoken input."""
+        self.last_turn_timings = {
+            "transcript_parsing_ms": 0.0,
+            "supplier_po_matching_ms": 0.0,
+            "reconciliation_ms": 0.0,
+        }
         raw_text = transcript.strip()
-        analysis = extract_spoken_quantities(raw_text)
+        if parsed_analysis is not None:
+            analysis = parsed_analysis
+        else:
+            t_parse0 = time.perf_counter()
+            analysis = extract_spoken_quantities(raw_text)
+            self.last_turn_timings["transcript_parsing_ms"] = round((time.perf_counter() - t_parse0) * 1000.0, 3)
 
         if self.state == SessionState.SELECT_SUPPLIER:
+            t_match0 = time.perf_counter()
             # Check for PO number spoken (e.g. "PO-101", "101")
             for po in active_pos:
                 po_num = po["po_number"].lower()
@@ -82,6 +101,7 @@ class ReceivingSession:
                         if self.language.startswith("ta") else
                         f"Found {self.po_number} for {self.supplier_name}{inv_msg} with {len(self.order_items)} items. Shall we start verification?"
                     )
+                    self.last_turn_timings["supplier_po_matching_ms"] = round((time.perf_counter() - t_match0) * 1000.0, 3)
                     return {
                         "state": self.state.value,
                         "prompt": prompt,
@@ -112,6 +132,7 @@ class ReceivingSession:
                         if self.language.startswith("ta") else
                         f"Selected {self.supplier_name}, Order {self.po_number}. Ready to inspect items?"
                     )
+                    self.last_turn_timings["supplier_po_matching_ms"] = round((time.perf_counter() - t_match0) * 1000.0, 3)
                     return {
                         "state": self.state.value,
                         "prompt": prompt,
@@ -124,7 +145,10 @@ class ReceivingSession:
                         if self.language.startswith("ta") else
                         f"No pending purchase orders found for {self.supplier_name}."
                     )
+                    self.last_turn_timings["supplier_po_matching_ms"] = round((time.perf_counter() - t_match0) * 1000.0, 3)
                     return {"state": self.state.value, "prompt": prompt, "session": self.to_dict(), "action": "LISTEN"}
+
+            self.last_turn_timings["supplier_po_matching_ms"] = round((time.perf_counter() - t_match0) * 1000.0, 3)
 
             prompt = (
                 "மன்னிக்கவும், சப்ளையர் பெயர் அல்லது PO எண்ணை தெளிவாக கூறவும்."
@@ -355,12 +379,14 @@ class ReceivingSession:
                 "invoiced_unit_price": item.get("invoiced_unit_price", item["unit_price"])
             })
 
+        t_rec0 = time.perf_counter()
         self.reconciliation_summary = reconcile_delivery(
             po_number=self.po_number or "PO-UNKNOWN",
             supplier_name=self.supplier_name or "Unknown Supplier",
             line_items=line_items_data,
             invoice_number=self.invoice_number
         )
+        self.last_turn_timings["reconciliation_ms"] = round((time.perf_counter() - t_rec0) * 1000.0, 3)
 
         disc_val = self.reconciliation_summary.total_discrepancy_value
         if disc_val > 0:
