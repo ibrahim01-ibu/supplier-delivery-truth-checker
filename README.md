@@ -96,10 +96,11 @@ Every global voice utterance passes through `evaluate_safety_policy()` before an
 - **Conflicting / Multi-Clause Commands** (`"History open pannu, latest GRN download pannu"`): Trigger clarification listing candidate actions.
 - **Out-of-Domain Speech** (`"Play some Tamil songs"`, `"Lock the back door"`): Rejected safely.
 
-### Internal Evaluation Results
-- **Automated Test Suite (`tests/`)**: `60 passed, 0 failed` (`pytest`).
-- **Internal 308-Utterance Adversarial Evaluation** (`eval_fresh_300.py`, zero prototype overlap): `304/308 (98.7%)` overall; `146/150 (97.3%)` held-out paraphrases; `100.0%` (`0` false executions) on `36` negations, `24` questions, `6` polite requests, `30` conflict/ambiguous cases, `26` ASR-noisy inputs, and `36` out-of-domain utterances; median safety+classification latency `2.65 ms` (`p99 = 6.14 ms`).
-- **Internal 220-Utterance Regression Evaluation**: `213/220 (96.8%)` overall; `0` false executions on `20` negations, `15` questions, `15` ambiguous, `15` conflicting, and `25` unrelated utterances.
+### Evaluation & Test Results
+- **Reproducible Automated Test Suite (`tests/`)**: `60 passed, 0 failed` via `pytest tests/ -v --tb=short` (includes Tamil/Tanglish numeral parsing, 55-utterance code-mixed benchmark in `tests/test_codemix_benchmark.py`, 3-way reconciliation, safety gating, and end-to-end API workflows).
+- **Internal Pre-Release Adversarial Evaluations** *(run locally during development; external evaluation scripts are not bundled in this repository)*:
+  - 308-utterance held-out evaluation: `304/308 (98.7%)` overall (`146/150` held-out paraphrases, `0` false executions across `36` negations, `24` non-executable questions, `30` conflict/ambiguous cases, and `36` out-of-domain utterances).
+  - 220-utterance adversarial regression evaluation: `213/220 (96.8%)` overall (`0` false executions across safety categories).
 
 ---
 
@@ -159,13 +160,41 @@ Open `http://localhost:8000`.
 
 ---
 
-## 14. Docker Execution
+## 14. Docker Deployment (Zero-Configuration Quickstart)
 
+### Prerequisites
+- Docker Desktop (or Docker Engine + Docker Compose v2)
+- No `.env` file, no `SARVAM_API_KEY`, and no pre-existing `truth_checker.db` are required.
+
+### Start the Application (One Command)
+```bash
+docker compose up --build
+```
+Or run in detached mode:
 ```bash
 docker compose up -d --build
 ```
 
-Access the application at `http://localhost:8000`. Local `truth_checker.db` is mounted into `/app/truth_checker.db`.
+Access the application in your browser at: **`http://localhost:8000`**
+
+### Database Persistence
+- Docker Compose mounts a named Docker volume (`sdtc_data`) at `/app/data` and sets `DATABASE_URL=sqlite:////app/data/truth_checker.db`.
+- On first startup, the backend automatically creates `/app/data/truth_checker.db` and initializes an empty schema.
+- Local non-Docker Python runs (`uvicorn backend.main:app ...`) continue to use `./truth_checker.db` by default, keeping local development data separate.
+
+### Optional Sarvam AI Configuration
+- Without `SARVAM_API_KEY`, `/api/asr/status` reports `sarvam_configured: false` and the UI automatically falls back to browser Web Speech API and manual text/click controls.
+- To enable Sarvam Saaras v4 code-mixed ASR, copy `.env.example` to `.env` and set `SARVAM_API_KEY`, then restart the container.
+
+### Stop, Restart & Preserve Data
+- **Stop (preserves database volume)**: `docker compose stop` or `docker compose down`
+- **Restart**: `docker compose up -d`
+- **Warning**: Do **not** run `docker compose down -v` unless you intentionally want to wipe the `sdtc_data` database volume.
+
+### Troubleshooting
+- **Browser Web Speech fallback limitations**: Native `SpeechRecognition` is best supported in Google Chrome and Microsoft Edge over `http://localhost:8000` (secure context). Firefox, Safari, or offline/restricted environments may not support browser `SpeechRecognition`; manual typing and clicking remain fully functional on all screens.
+- **Mobile Bluetooth audio**: If a Bluetooth headset/SCO link returns silent frames in Chrome, disconnect Bluetooth or switch to the phone's built-in microphone.
+- **Health check**: Verify `http://localhost:8000/api/health` returns `{"status": "healthy", ...}` and `http://localhost:8000/api/asr/status` returns `200 OK`.
 
 ---
 

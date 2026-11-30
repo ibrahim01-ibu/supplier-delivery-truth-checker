@@ -2,6 +2,7 @@
 Starts with an empty database. NEVER seed fictional business data.
 """
 from datetime import datetime
+import os
 from typing import Optional
 from sqlalchemy import (
     Column,
@@ -168,6 +169,11 @@ def _ensure_audit_log_columns(engine):
 
 
 def init_db(db_path: str = "sqlite:///./truth_checker.db"):
+    if db_path.startswith("sqlite:///") and ":memory:" not in db_path:
+        fs_path = db_path[len("sqlite:///"):]
+        parent_dir = os.path.dirname(fs_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
     engine = create_engine(db_path, connect_args={"check_same_thread": False})
     Base.metadata.create_all(bind=engine)
     _ensure_audit_log_columns(engine)
