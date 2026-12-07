@@ -4,28 +4,36 @@
 - Purchase orders and supplier record management.
 - Deterministic 3-way reconciliation and GRN/Debit Note generation.
 """
+import base64
+import hashlib
 import uuid
 import os
+from contextlib import asynccontextmanager
+from pathlib import Path
 import json
 import struct
 import time
+from dotenv import load_dotenv
+
+load_dotenv(override=False)
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 from fastapi import FastAPI, Depends, HTTPException, Request, Form, UploadFile, File
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Session, joinedload
 
 from backend.database import (
-    init_db, Supplier, PurchaseOrder, POItem, SupplierInvoice, InvoiceItem,
-    GoodsReceivedNote, GRNItem, VoiceAuditLog
+    init_db, seed_demo_data_if_empty, Supplier, PurchaseOrder, POItem,
+    SupplierInvoice, InvoiceItem, GoodsReceivedNote, GRNItem, VoiceAuditLog, EvidencePhoto
 )
 from backend.receiving_state_machine import ReceivingSession, SessionState
 from backend.reconciliation import reconcile_delivery, round_currency
 from backend.grn_report import generate_grn_html
-from backend.voice_parser import extract_spoken_quantities
+from backend.voice_parser import extract_spoken_quantities, fast_path_voice_intent
 from backend.global_voice_commands import parse_global_voice_command
 from backend.semantic_intent_engine import get_semantic_classifier
 get_semantic_classifier()  # Pre-warm cached semantic prototype vectors at startup
@@ -36,12 +44,29 @@ from backend.voice_form_workflows import (
     InvoiceCreationWorkflow,
 )
 from backend.asr_service import (
-    is_sarvam_configured, transcribe_audio_sarvam, build_dynamic_keyterms,
+    is_sarvam_configured, transcribe_audio_sarvam, transcribe_audio_with_provider,
+    get_asr_provider, build_dynamic_keyterms,
     get_sarvam_language_code, DEFAULT_MODEL, DEFAULT_MODE, MAX_AUDIO_BYTES
 )
+from backend.wispr_asr_service import is_wispr_configured, WISPR_MODEL, WISPR_MODE
+from backend.llm_extractor import (
+    is_groq_configured,
+    parse_natural_utterance,
+    extract_invoice_from_image,
+    init_llm_http_client,
+    close_llm_http_client,
+)
+from backend.voice_orchestrator import (
+    COPILOT_SESSIONS,
+    process_copilot_turn,
+    inject_scanned_invoice_into_copilot,
+)
+from backend.tts_service import synthesize_speech_mp3
 
 # Initialize Database (supports isolated DATABASE_URL for tests while preserving production DB)
 engine, SessionLocal = init_db(os.getenv("DATABASE_URL", "sqlite:///truth_checker.db"))
+if not os.getenv("DISABLE_DEMO_SEED"):
+    seed_demo_data_if_empty(SessionLocal)
 
 def get_db():
     db = SessionLocal()
@@ -119,7 +144,16 @@ class RequestBodyLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
-app = FastAPI(title="Supplier Delivery Truth Checker", version="1.0.0")
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    init_llm_http_client()
+    try:
+        yield
+    finally:
+        await close_llm_http_client()
+
+
+app = FastAPI(title="Supplier Delivery Truth Checker", version="1.0.0", lifespan=_app_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -163,8 +197,9 @@ class InvoiceItemCreate(BaseModel):
 
 class SupplierInvoiceCreate(BaseModel):
     invoice_number: str
-    po_number: str
-    supplier_name: str
+    po_number: Optional[str] = None
+    supplier_id: Optional[str] = None
+    supplier_name: Optional[str] = None
     items: List[InvoiceItemCreate]
 
 class UtteranceRequest(BaseModel):
@@ -176,6 +211,14 @@ class UtteranceRequest(BaseModel):
 
 class StartSessionRequest(BaseModel):
     language: Optional[str] = "en-IN"
+    invoice_id: Optional[str] = None
+    invoice_number: Optional[str] = None
+    supplier_name: Optional[str] = None
+    items: Optional[List[Dict[str, Any]]] = None
+
+
+class DisputeStatusUpdate(BaseModel):
+    dispute_status: str
 
 # ----------------- Core Routes -----------------
 
@@ -186,6 +229,51 @@ def health_check():
         "service": "Supplier Delivery Truth Checker",
         "timestamp": datetime.utcnow().isoformat(),
         "database_empty_by_default": True
+    }
+
+
+@app.post("/api/admin/reset-demo")
+def reset_demo_data(request: Request, db: Session = Depends(get_db)):
+    """Clear transactional tables and re-seed deterministic demo records in one atomic transaction."""
+    if os.getenv("ALLOW_DEMO_RESET", "true").strip().lower() in ("false", "0", "no"):
+        raise HTTPException(status_code=403, detail="Demo reset is disabled in this environment")
+    if request.headers.get("X-Demo-Reset", "").strip().lower() != "confirm":
+        raise HTTPException(status_code=403, detail="Missing X-Demo-Reset confirmation header")
+
+    for model in (
+        EvidencePhoto,
+        GRNItem,
+        GoodsReceivedNote,
+        InvoiceItem,
+        SupplierInvoice,
+        POItem,
+        PurchaseOrder,
+        Supplier,
+        VoiceAuditLog,
+    ):
+        db.query(model).delete(synchronize_session=False)
+
+    seeded = seed_demo_data_if_empty(SessionLocal, db_session=db)
+    suppliers_count = db.query(Supplier).count()
+    grns_count = db.query(GoodsReceivedNote).count()
+    if not seeded or suppliers_count == 0 or grns_count == 0:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Demo reset rolled back because demo seeding failed. Check server logs.",
+        )
+
+    ACTIVE_SESSIONS.clear()
+    PROCESSED_SEQUENCES.clear()
+    COMPLETED_SESSION_RESPONSES.clear()
+    ACTIVE_FORM_WORKFLOWS.clear()
+    COPILOT_SESSIONS.clear()
+    return {
+        "status": "ok",
+        "seeded": seeded,
+        "suppliers": suppliers_count,
+        "grns": grns_count,
+        "message": f"Demo data reset cleanly ({suppliers_count} suppliers, {grns_count} deliveries restored).",
     }
 
 @app.get("/api/suppliers")
@@ -308,13 +396,25 @@ def create_supplier_invoice(data: SupplierInvoiceCreate, db: Session = Depends(g
     if existing:
         raise HTTPException(status_code=400, detail=f"Invoice {clean_inv} already exists")
 
-    po = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == data.po_number.strip().upper()).first()
-    if not po:
-        raise HTTPException(status_code=400, detail=f"Purchase Order {data.po_number} not found")
+    po = None
+    if data.po_number and data.po_number.strip():
+        po = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == data.po_number.strip().upper()).first()
+        if not po:
+            raise HTTPException(status_code=400, detail=f"Purchase Order {data.po_number} not found")
 
-    supp = db.query(Supplier).filter(Supplier.name == data.supplier_name.strip()).first()
-    if not supp:
+    supp = None
+    if data.supplier_id:
+        supp = db.query(Supplier).filter(Supplier.id == data.supplier_id.strip()).first()
+    if not supp and data.supplier_name and data.supplier_name.strip():
+        supp = db.query(Supplier).filter(func.lower(Supplier.name) == data.supplier_name.strip().lower()).first()
+        if not supp and not po:
+            supp = Supplier(id=str(uuid.uuid4()), name=data.supplier_name.strip())
+            db.add(supp)
+            db.flush()
+    if not supp and po:
         supp = po.supplier
+    if not supp:
+        raise HTTPException(status_code=400, detail="Supplier name or supplier_id is required when no PO is linked")
 
     total_billed = 0.0
     inv_id = str(uuid.uuid4())
@@ -335,7 +435,7 @@ def create_supplier_invoice(data: SupplierInvoiceCreate, db: Session = Depends(g
     inv = SupplierInvoice(
         id=inv_id,
         invoice_number=clean_inv,
-        po_id=po.id,
+        po_id=po.id if po else None,
         supplier_id=supp.id,
         billed_amount=round_currency(total_billed),
         items=items_objs
@@ -345,19 +445,82 @@ def create_supplier_invoice(data: SupplierInvoiceCreate, db: Session = Depends(g
     db.refresh(inv)
     return {"id": inv.id, "invoice_number": inv.invoice_number, "billed_amount": inv.billed_amount}
 
+
+@app.post("/api/invoices/scan")
+async def scan_invoice_image(file: UploadFile = File(...)):
+    """Extract structured invoice header and line items from an uploaded image using Groq Vision."""
+    ctype = (file.content_type or "image/jpeg").lower().strip()
+    if not ctype.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Uploaded file must be an image (JPEG, PNG, or WebP)")
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty image file")
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Image exceeds 10MB limit")
+
+    if not is_groq_configured():
+        raise HTTPException(status_code=503, detail="GROQ_API_KEY is not configured for Invoice OCR")
+
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    extracted = await extract_invoice_from_image(b64, mime_type=ctype)
+    if not extracted:
+        raise HTTPException(status_code=503, detail="Invoice OCR extraction failed or timed out")
+    return extracted
+
 # ----------------- Conversational Receiving API -----------------
 
 @app.get("/api/asr/status")
 def get_asr_status():
-    configured = is_sarvam_configured()
+    sarvam_ok = is_sarvam_configured()
+    wispr_ok = is_wispr_configured()
+    provider = get_asr_provider()
+    if provider == "wispr" and wispr_ok:
+        primary_engine = "wispr"
+        model = WISPR_MODEL
+        mode = WISPR_MODE
+    elif sarvam_ok:
+        primary_engine = "sarvam"
+        model = DEFAULT_MODEL
+        mode = DEFAULT_MODE
+    else:
+        primary_engine = "web_speech"
+        model = DEFAULT_MODEL
+        mode = DEFAULT_MODE
     return {
-        "primary_engine": "sarvam" if configured else "web_speech",
-        "sarvam_configured": configured,
-        "model": DEFAULT_MODEL,
-        "mode": DEFAULT_MODE,
+        "primary_engine": primary_engine,
+        "configured_provider": provider,
+        "sarvam_configured": sarvam_ok,
+        "wispr_configured": wispr_ok,
+        "model": model,
+        "mode": mode,
         "language_code": get_sarvam_language_code(),
         "fallback_engine": "web_speech",
     }
+
+
+def _transcribe_audio(
+    audio_bytes: bytes,
+    filename: str,
+    content_type: str,
+    keyterms: str,
+    language_code: Optional[str],
+):
+    if get_asr_provider() == "wispr":
+        return transcribe_audio_with_provider(
+            audio_bytes=audio_bytes,
+            filename=filename,
+            content_type=content_type,
+            keyterms=keyterms,
+            language_code=language_code,
+        )
+    return transcribe_audio_sarvam(
+        audio_bytes=audio_bytes,
+        filename=filename,
+        content_type=content_type,
+        keyterms=keyterms,
+        language_code=language_code,
+    )
 
 def _get_or_create_session(session_id: str, language: Optional[str]) -> ReceivingSession:
     session = ACTIVE_SESSIONS.get(session_id)
@@ -404,6 +567,38 @@ def _load_receiving_context(db: Session):
             "invoice_id": inv.id if inv else None,
             "items": items_list
         })
+
+    # Include recent standalone PO-optional Invoices (bounded to 50 for constant ASR hint latency)
+    standalone_invs = (
+        db.query(SupplierInvoice)
+        .filter(SupplierInvoice.po_id.is_(None))
+        .order_by(SupplierInvoice.created_at.desc())
+        .limit(50)
+        .all()
+    )
+    for inv in standalone_invs:
+        if not inv.supplier:
+            continue
+        active_pos.append({
+            "id": None,
+            "po_number": inv.invoice_number,
+            "supplier_id": inv.supplier_id,
+            "supplier_name": inv.supplier.name,
+            "invoice_number": inv.invoice_number,
+            "invoice_id": inv.id,
+            "is_standalone_invoice": True,
+            "items": [
+                {
+                    "item_name": it.item_name,
+                    "expected_qty": 0.0,
+                    "unit": it.unit,
+                    "unit_price": it.unit_price,
+                    "invoiced_qty": it.invoiced_qty,
+                    "invoiced_unit_price": it.unit_price,
+                }
+                for it in inv.items
+            ],
+        })
     return known_suppliers, active_pos
 
 def _execute_receiving_turn(
@@ -417,6 +612,7 @@ def _execute_receiving_turn(
     latency_ms: float,
     known_suppliers: List[Dict[str, str]],
     active_pos: List[Dict[str, Any]],
+    parsed_analysis: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     if session.state == SessionState.COMPLETED:
         return COMPLETED_SESSION_RESPONSES.get(session.session_id, {
@@ -427,7 +623,7 @@ def _execute_receiving_turn(
         })
 
     t_parse0 = time.perf_counter()
-    parsed = extract_spoken_quantities(transcript)
+    parsed = parsed_analysis if parsed_analysis is not None else extract_spoken_quantities(transcript)
     outer_parse_ms = round((time.perf_counter() - t_parse0) * 1000.0, 3)
 
     t_resp0 = time.perf_counter()
@@ -479,7 +675,7 @@ def _execute_receiving_turn(
 
     if response["state"] == SessionState.COMPLETED.value:
         summary = session.reconciliation_summary
-        if summary and session.po_id:
+        if summary and (session.po_id or session.supplier_id):
             grn_num = f"GRN-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
             grn_items = []
             for item in summary.items:
@@ -499,12 +695,15 @@ def _execute_receiving_turn(
                     remarks=item.remarks
                 ))
 
+            dispute_st = "OPEN" if summary.total_discrepancy_value > 0 else "NONE"
             grn = GoodsReceivedNote(
                 id=str(uuid.uuid4()),
                 grn_number=grn_num,
                 po_id=session.po_id,
+                invoice_id=getattr(session, "invoice_id", None),
                 supplier_id=session.supplier_id,
                 status=summary.status,
+                dispute_status=dispute_st,
                 total_accepted_value=summary.total_accepted_value,
                 total_discrepancy_value=summary.total_discrepancy_value,
                 receiver_name="Voice Receiving Operator",
@@ -512,12 +711,14 @@ def _execute_receiving_turn(
             )
             db.add(grn)
 
-            po_record = db.query(PurchaseOrder).filter(PurchaseOrder.id == session.po_id).first()
-            if po_record:
-                po_record.status = "COMPLETED" if summary.is_clean_delivery else "DISCREPANCY"
+            if session.po_id:
+                po_record = db.query(PurchaseOrder).filter(PurchaseOrder.id == session.po_id).first()
+                if po_record:
+                    po_record.status = "COMPLETED" if summary.is_clean_delivery else "DISCREPANCY"
 
             response["grn_number"] = grn_num
             response["grn_id"] = grn.id
+            response["dispute_status"] = dispute_st
         COMPLETED_SESSION_RESPONSES[session.session_id] = response
 
     db.commit()
@@ -536,10 +737,86 @@ def _execute_receiving_turn(
     return response
 
 @app.post("/api/receiving/start")
-def start_receiving_session(data: StartSessionRequest):
+def start_receiving_session(data: StartSessionRequest, db: Session = Depends(get_db)):
     session_id = f"sess_{uuid.uuid4().hex[:8]}"
     session = ReceivingSession(session_id=session_id, language=data.language or "en-IN")
     ACTIVE_SESSIONS[session_id] = session
+
+    # (b) Start directly from a standalone or linked Invoice (PO-optional)
+    if data.invoice_id or data.invoice_number:
+        inv = None
+        if data.invoice_id:
+            inv = db.query(SupplierInvoice).filter(SupplierInvoice.id == data.invoice_id).first()
+        elif data.invoice_number:
+            inv = db.query(SupplierInvoice).filter(SupplierInvoice.invoice_number == data.invoice_number.strip().upper()).first()
+        if not inv:
+            raise HTTPException(status_code=404, detail="Invoice not found")
+        po = inv.purchase_order
+        po_map = {it.item_name.lower().strip(): it.expected_qty for it in po.items} if po else {}
+        session.supplier_id = inv.supplier_id
+        session.supplier_name = inv.supplier.name if inv.supplier else "Unknown Supplier"
+        session.po_id = po.id if po else None
+        session.po_number = po.po_number if po else inv.invoice_number
+        session.invoice_id = inv.id
+        session.invoice_number = inv.invoice_number
+        session.order_items = [
+            {
+                "item_name": it.item_name,
+                "expected_qty": po_map.get(it.item_name.lower().strip(), 0.0),
+                "unit": it.unit,
+                "unit_price": it.unit_price,
+                "invoiced_qty": it.invoiced_qty,
+                "invoiced_unit_price": it.unit_price,
+            }
+            for it in inv.items
+        ]
+        session.current_item_index = 0
+        session.state = SessionState.RECEIVING_ITEM
+        first = session.order_items[0]
+        prompt = f"Receiving from Invoice {inv.invoice_number} ({session.supplier_name}). Item 1 of {len(session.order_items)}: {first['item_name']} — Billed {first['invoiced_qty']:g} {first['unit']}. How many received?"
+        return {
+            "state": session.state.value,
+            "prompt": prompt,
+            "session_id": session.session_id,
+            "session": session.to_dict(),
+            "action": "LISTEN",
+        }
+
+    # (c) Quick Verbal Receiving (Supplier + optional spoken items, po_qty=0)
+    if data.supplier_name and data.supplier_name.strip():
+        s_name = data.supplier_name.strip()
+        supp = db.query(Supplier).filter(func.lower(Supplier.name) == s_name.lower()).first()
+        if not supp:
+            supp = Supplier(id=str(uuid.uuid4()), name=s_name)
+            db.add(supp)
+            db.commit()
+            db.refresh(supp)
+        session.supplier_id = supp.id
+        session.supplier_name = supp.name
+        session.po_id = None
+        session.po_number = "VERBAL-RCV"
+        session.order_items = [
+            {
+                "item_name": str(it.get("item_name") or "Received Item"),
+                "expected_qty": 0.0,
+                "unit": str(it.get("unit") or "piece"),
+                "unit_price": float(it.get("unit_price") or 0.0),
+                "invoiced_qty": float(it.get("invoiced_qty") or 0.0),
+                "invoiced_unit_price": float(it.get("unit_price") or 0.0),
+            }
+            for it in (data.items or [{"item_name": "Delivered Goods", "unit": "piece", "unit_price": 0.0}])
+        ]
+        session.current_item_index = 0
+        session.state = SessionState.RECEIVING_ITEM
+        first = session.order_items[0]
+        return {
+            "state": session.state.value,
+            "prompt": f"Quick verbal receiving for {supp.name}: {first['item_name']}. Speak received and damaged quantities.",
+            "session_id": session.session_id,
+            "session": session.to_dict(),
+            "action": "LISTEN",
+        }
+
     resp = session.start_receiving()
     return resp
 
@@ -654,7 +931,7 @@ async def process_audio_utterance(
     lang_hint = None if (not language or language == "unknown") else language
     sarvam_start_offset_ms = round((time.perf_counter() - t_req_start) * 1000.0, 3)
     t_sarvam0 = time.perf_counter()
-    asr_res = transcribe_audio_sarvam(
+    asr_res = _transcribe_audio(
         audio_bytes=audio_bytes,
         filename=audio_filename,
         content_type=audio_content_type,
@@ -722,6 +999,56 @@ async def process_audio_utterance(
             },
         }
 
+    t_nlu0 = time.perf_counter()
+    fp = fast_path_voice_intent(asr_res.transcript)
+    if fp and fp["intent"] in ("take_photo", "scan_invoice", "send_whatsapp"):
+        nlu_ms = round((time.perf_counter() - t_nlu0) * 1000.0, 2)
+        total_backend_ms = round((time.perf_counter() - t_req_start) * 1000.0, 3)
+        action_prompts = {
+            "take_photo": "Opening camera for evidence photo.",
+            "scan_invoice": "Opening invoice scanner.",
+            "send_whatsapp": "Opening WhatsApp share.",
+        }
+        return {
+            "state": session.state.value,
+            "prompt": action_prompts[fp["intent"]],
+            "session": session.to_dict(),
+            "action": "UI_ACTION",
+            "ui_action": fp["intent"],
+            "transcript": asr_res.transcript,
+            "empty_asr": False,
+            "asr_engine": asr_res.engine,
+            "asr_model": asr_res.model,
+            "detected_language": asr_res.detected_language or language,
+            "latency_ms": asr_res.latency_ms,
+            "latency_path": "fast_deterministic",
+            "timing_ms": {
+                "asr_ms": round(float(asr_res.latency_ms or 0.0), 2),
+                "nlu_ms": nlu_ms,
+                "total_ms": round(total_backend_ms, 2),
+                "path": "fast_deterministic",
+            },
+        }
+
+    if fp and fp["intent"] in ("confirm", "cancel", "next"):
+        groq_parsed = None
+        nlu_path = "fast_deterministic"
+    else:
+        pre_state = session.state
+        pre_idx = session.current_item_index
+        groq_parsed = await _groq_receiving_parsed_analysis(asr_res.transcript, session)
+        if session.state != pre_state or session.current_item_index != pre_idx:
+            return {
+                "state": session.state.value,
+                "prompt": "Session already advanced — stale turn ignored.",
+                "session": session.to_dict(),
+                "action": "STALE_IGNORED",
+                "stale_ignored": True,
+                "transcript": asr_res.transcript,
+            }
+        nlu_path = "groq_nlu" if groq_parsed else "fast_deterministic"
+    nlu_ms = round((time.perf_counter() - t_nlu0) * 1000.0, 2)
+
     response = _execute_receiving_turn(
         db=db,
         session=session,
@@ -733,9 +1060,17 @@ async def process_audio_utterance(
         latency_ms=asr_res.latency_ms,
         known_suppliers=known_suppliers,
         active_pos=active_pos,
+        parsed_analysis=groq_parsed,
     )
     total_backend_ms = round((time.perf_counter() - t_req_start) * 1000.0, 3)
     turn_timings = response.get("timings", {})
+    response["latency_path"] = nlu_path
+    response["timing_ms"] = {
+        "asr_ms": round(float(sarvam_api_ms or 0.0), 2),
+        "nlu_ms": nlu_ms,
+        "total_ms": round(total_backend_ms, 2),
+        "path": nlu_path,
+    }
     response["timings"] = {
         "audio_received_ms": audio_received_ms,
         "wav_validation_ms": wav_validation_ms,
@@ -756,7 +1091,7 @@ async def process_audio_utterance(
     return response
 
 @app.post("/api/receiving/utterance")
-def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
+async def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
     if data.sequence_id:
         dedup_key = f"{data.session_id}:{data.sequence_id}"
         if dedup_key in PROCESSED_SEQUENCES:
@@ -765,6 +1100,45 @@ def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
     t0 = time.perf_counter()
     session = _get_or_create_session(data.session_id, data.language)
     known_suppliers, active_pos = _load_receiving_context(db)
+    t_nlu0 = time.perf_counter()
+    fp = fast_path_voice_intent(data.transcript)
+    if fp and fp["intent"] in ("take_photo", "scan_invoice", "send_whatsapp"):
+        nlu_ms = round((time.perf_counter() - t_nlu0) * 1000.0, 2)
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        action_prompts = {
+            "take_photo": "Opening camera for evidence photo.",
+            "scan_invoice": "Opening invoice scanner.",
+            "send_whatsapp": "Opening WhatsApp share.",
+        }
+        return {
+            "state": session.state.value,
+            "prompt": action_prompts[fp["intent"]],
+            "session": session.to_dict(),
+            "action": "UI_ACTION",
+            "ui_action": fp["intent"],
+            "transcript": data.transcript,
+            "latency_path": "fast_deterministic",
+            "timing_ms": {"asr_ms": 0.0, "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
+        }
+
+    if fp and fp["intent"] in ("confirm", "cancel", "next"):
+        groq_parsed = None
+        nlu_path = "fast_deterministic"
+    else:
+        pre_state = session.state
+        pre_idx = session.current_item_index
+        groq_parsed = await _groq_receiving_parsed_analysis(data.transcript, session)
+        if session.state != pre_state or session.current_item_index != pre_idx:
+            return {
+                "state": session.state.value,
+                "prompt": "Session already advanced — stale turn ignored.",
+                "session": session.to_dict(),
+                "action": "STALE_IGNORED",
+                "stale_ignored": True,
+                "transcript": data.transcript,
+            }
+        nlu_path = "groq_nlu" if groq_parsed else "fast_deterministic"
+    nlu_ms = round((time.perf_counter() - t_nlu0) * 1000.0, 2)
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     response = _execute_receiving_turn(
@@ -778,7 +1152,11 @@ def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
         latency_ms=latency_ms,
         known_suppliers=known_suppliers,
         active_pos=active_pos,
+        parsed_analysis=groq_parsed,
     )
+    total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    response["latency_path"] = nlu_path
+    response["timing_ms"] = {"asr_ms": 0.0, "nlu_ms": nlu_ms, "total_ms": total_ms, "path": nlu_path}
     if data.sequence_id:
         PROCESSED_SEQUENCES[f"{data.session_id}:{data.sequence_id}"] = response
     return response
@@ -787,20 +1165,137 @@ def process_utterance(data: UtteranceRequest, db: Session = Depends(get_db)):
 
 @app.get("/api/grns")
 def list_grns(db: Session = Depends(get_db)):
-    grns = db.query(GoodsReceivedNote).order_by(GoodsReceivedNote.received_date.desc()).all()
+    grns = (
+        db.query(GoodsReceivedNote)
+        .options(
+            joinedload(GoodsReceivedNote.purchase_order),
+            joinedload(GoodsReceivedNote.invoice),
+            joinedload(GoodsReceivedNote.supplier),
+            joinedload(GoodsReceivedNote.evidence_photos),
+        )
+        .order_by(GoodsReceivedNote.received_date.desc())
+        .all()
+    )
     results = []
     for g in grns:
         results.append({
             "id": g.id,
             "grn_number": g.grn_number,
-            "po_number": g.purchase_order.po_number if g.purchase_order else "N/A",
+            "po_number": g.purchase_order.po_number if g.purchase_order else (g.invoice.invoice_number if g.invoice else "Verbal"),
+            "invoice_number": g.invoice.invoice_number if g.invoice else None,
+            "supplier_id": g.supplier_id,
             "supplier_name": g.supplier.name if g.supplier else "N/A",
             "status": g.status,
+            "dispute_status": g.dispute_status or ("OPEN" if (g.total_discrepancy_value or 0) > 0 else "NONE"),
             "total_accepted_value": g.total_accepted_value,
             "total_discrepancy_value": g.total_discrepancy_value,
-            "received_date": g.received_date.strftime("%d-%b-%Y %I:%M %p") if g.received_date else ""
+            "received_date": g.received_date.strftime("%d-%b-%Y %I:%M %p") if g.received_date else "",
+            "evidence_photos": [
+                {
+                    "id": p.id,
+                    "sha256_hash": p.sha256_hash,
+                    "recorded_by": p.recorded_by,
+                    "captured_at": p.captured_at,
+                    "url": f"/api/evidence/{p.id}",
+                }
+                for p in (g.evidence_photos or [])
+            ],
         })
     return results
+
+
+@app.patch("/api/grns/{grn_id}/dispute-status")
+def update_grn_dispute_status(grn_id: str, data: DisputeStatusUpdate, db: Session = Depends(get_db)):
+    status_val = (data.dispute_status or "").strip().upper()
+    if status_val not in ("OPEN", "RESOLVED", "NONE"):
+        raise HTTPException(status_code=400, detail="dispute_status must be OPEN, RESOLVED, or NONE")
+    grn = db.query(GoodsReceivedNote).filter(GoodsReceivedNote.id == grn_id).first()
+    if not grn:
+        raise HTTPException(status_code=404, detail="GRN not found")
+    grn.dispute_status = status_val
+    db.commit()
+    return {"id": grn.id, "grn_number": grn.grn_number, "dispute_status": grn.dispute_status}
+
+
+@app.post("/api/grns/{grn_id}/evidence")
+async def upload_grn_evidence_photo(
+    grn_id: str,
+    file: UploadFile = File(...),
+    recorded_by: str = Form("Receiving Officer"),
+    captured_at: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    grn = db.query(GoodsReceivedNote).filter(GoodsReceivedNote.id == grn_id).first()
+    if not grn:
+        raise HTTPException(status_code=404, detail="GRN not found")
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty evidence file")
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Evidence photo exceeds 10MB limit")
+
+    sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
+    evidence_dir = Path(os.getenv("EVIDENCE_DIR", "data/evidence"))
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    photo_id = str(uuid.uuid4())
+    ext = ".jpg" if "jpeg" in (file.content_type or "").lower() or "jpg" in (file.filename or "").lower() else ".png"
+    out_path = evidence_dir / f"{photo_id}{ext}"
+    out_path.write_bytes(raw_bytes)
+
+    cap_ts = captured_at or datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    ev = EvidencePhoto(
+        id=photo_id,
+        grn_id=grn.id,
+        file_path=str(out_path),
+        sha256_hash=sha256_hex,
+        recorded_by=(recorded_by or "Receiving Officer").strip(),
+        captured_at=cap_ts,
+    )
+    db.add(ev)
+    db.commit()
+    return {
+        "id": ev.id,
+        "grn_id": ev.grn_id,
+        "sha256_hash": ev.sha256_hash,
+        "recorded_by": ev.recorded_by,
+        "captured_at": ev.captured_at,
+        "url": f"/api/evidence/{ev.id}",
+    }
+
+
+@app.get("/api/evidence/{photo_id}")
+def get_evidence_photo(photo_id: str, db: Session = Depends(get_db)):
+    ev = db.query(EvidencePhoto).filter(EvidencePhoto.id == photo_id).first()
+    if not ev or not Path(ev.file_path).exists():
+        raise HTTPException(status_code=404, detail="Evidence photo not found")
+    return FileResponse(ev.file_path)
+
+
+@app.get("/api/suppliers/{supplier_id}/summary")
+def get_supplier_summary(supplier_id: str, db: Session = Depends(get_db)):
+    supp = db.query(Supplier).filter(Supplier.id == supplier_id).first()
+    if not supp:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+
+    from sqlalchemy import case
+    row = db.query(
+        func.count(GoodsReceivedNote.id).label("total_deliveries"),
+        func.coalesce(func.sum(case((GoodsReceivedNote.total_discrepancy_value > 0, 1), else_=0)), 0).label("discrepancy_count"),
+        func.coalesce(func.sum(GoodsReceivedNote.total_discrepancy_value), 0.0).label("total_disputed_value"),
+        func.coalesce(func.sum(case((GoodsReceivedNote.dispute_status == "OPEN", 1), else_=0)), 0).label("open_claims_count"),
+        func.coalesce(func.sum(case((GoodsReceivedNote.dispute_status == "RESOLVED", 1), else_=0)), 0).label("resolved_claims_count"),
+    ).filter(GoodsReceivedNote.supplier_id == supplier_id).one()
+
+    return {
+        "supplier_id": supp.id,
+        "supplier_name": supp.name,
+        "total_deliveries": int(row.total_deliveries or 0),
+        "discrepancy_count": int(row.discrepancy_count or 0),
+        "total_disputed_value": round_currency(row.total_disputed_value or 0.0),
+        "open_claims_count": int(row.open_claims_count or 0),
+        "resolved_claims_count": int(row.resolved_claims_count or 0),
+    }
 
 @app.get("/api/grns/{grn_id}/html", response_class=HTMLResponse)
 def get_grn_report_html(grn_id: str, download: bool = False, db: Session = Depends(get_db)):
@@ -873,11 +1368,133 @@ def _grn_summaries_for_voice(db: Session) -> List[Dict[str, Any]]:
     ]
 
 
+async def _groq_receiving_parsed_analysis(transcript: str, session: ReceivingSession) -> Optional[Dict[str, Any]]:
+    """Run Groq NLU for receiving quantity extraction when GROQ_API_KEY is configured."""
+    if not is_groq_configured() or session.state != SessionState.RECEIVING_ITEM:
+        return None
+    groq_res = await parse_natural_utterance(
+        transcript,
+        context={"state": session.state.value, "items": session.order_items},
+    )
+    if not groq_res:
+        return None
+    di = groq_res.get("delivery_item") or {}
+    c_cnt = int(di.get("container_count") or 0)
+    u_per = int(di.get("units_per_container") or 0)
+    loose = int(di.get("loose_units") or 0)
+    direct = di.get("direct_received_qty")
+    damaged = int(di.get("damaged_units") or 0)
+
+    if c_cnt > 0 and u_per > 0:
+        received_qty = float((c_cnt * u_per) + loose)
+    elif direct is not None:
+        received_qty = float(direct)
+    else:
+        return None
+
+    base = extract_spoken_quantities(transcript)
+    base["received_qty"] = received_qty
+    base["damaged_qty"] = float(damaged)
+    base["good_qty"] = max(0.0, received_qty - float(damaged))
+    base["unit"] = di.get("unit_label") or base.get("unit")
+    base["intent"] = "REPORT_QUANTITIES"
+    base["needs_clarification"] = False
+    base["confidence"] = groq_res.get("confidence", 0.9)
+    base["unit_math"] = {
+        "container_count": c_cnt,
+        "units_per_container": u_per,
+        "loose_units": loose,
+        "direct_received_qty": direct,
+        "damaged_units": damaged,
+        "unit_label": base["unit"] or "piece",
+    }
+    return base
+
+
+async def _route_global_voice_with_groq(
+    transcript: str,
+    current_page: str,
+    grns: List[Dict[str, Any]],
+    selected_grn_id: Optional[str],
+    language: str,
+    context_key: str,
+) -> Dict[str, Any]:
+    """Preserve semantic safety layer first; use Groq NLU when configured, else deterministic router."""
+    fp = fast_path_voice_intent(transcript)
+    if fp:
+        return {
+            "intent": fp["intent"],
+            "status": "ok",
+            "ui_action": fp["intent"] if fp["intent"] in ("take_photo", "scan_invoice", "send_whatsapp") else None,
+            "classification_method": "fast_deterministic",
+            "latency_path": "fast_deterministic",
+            "confidence": fp["confidence"],
+            "response_text": f"Executing {fp['intent'].replace('_', ' ')}.",
+            "intent_timings": {"normalization_ms": 0.1, "classification_ms": 0.2, "execution_ms": 0.0},
+        }
+
+    det_cmd = parse_global_voice_command(
+        transcript=transcript,
+        current_page=current_page,
+        grns=grns,
+        selected_grn_id=selected_grn_id,
+        language=language,
+        context_key=context_key,
+    )
+    if det_cmd.get("status") == "rejected" or det_cmd.get("conflict_status") in ("conflict_detected", "MULTI_CLAUSE"):
+        det_cmd["latency_path"] = "fast_deterministic"
+        return det_cmd
+    if det_cmd.get("speech_act") in ("CAPABILITY_QUESTION", "LOCATION_QUESTION", "EXPLANATION_QUESTION"):
+        det_cmd["latency_path"] = "fast_deterministic"
+        return det_cmd
+    if det_cmd.get("status") == "ok" and det_cmd.get("intent") not in ("unknown", "clarify", "empty"):
+        det_cmd["latency_path"] = "fast_deterministic"
+        return det_cmd
+
+    if is_groq_configured():
+        groq_res = await parse_natural_utterance(transcript, context={"current_page": current_page})
+        if groq_res and float(groq_res.get("confidence", 0.0)) >= 0.7:
+            g_intent = groq_res.get("intent")
+            if g_intent == "add_supplier":
+                return {
+                    "intent": "open_create_supplier",
+                    "status": "ok",
+                    "workflow_type": "supplier",
+                    "prefill_supplier": groq_res.get("supplier"),
+                    "classification_method": "groq_nlu",
+                    "confidence": groq_res.get("confidence"),
+                    "response_text": "Opening new supplier creation.",
+                    "intent_timings": det_cmd.get("intent_timings", {}),
+                }
+            if g_intent == "add_invoice":
+                return {
+                    "intent": "open_create_invoice",
+                    "status": "ok",
+                    "workflow_type": "invoice",
+                    "prefill_invoice": groq_res.get("invoice"),
+                    "classification_method": "groq_nlu",
+                    "confidence": groq_res.get("confidence"),
+                    "response_text": "Opening supplier invoice registration.",
+                    "intent_timings": det_cmd.get("intent_timings", {}),
+                }
+            if g_intent == "start_receiving":
+                return {
+                    "intent": "start_receiving",
+                    "status": "ok",
+                    "page": "receive",
+                    "classification_method": "groq_nlu",
+                    "confidence": groq_res.get("confidence"),
+                    "response_text": "Starting voice receiving.",
+                    "intent_timings": det_cmd.get("intent_timings", {}),
+                }
+    return det_cmd
+
+
 @app.post("/api/voice/command")
-def handle_global_voice_command(data: GlobalVoiceCommandRequest, db: Session = Depends(get_db)):
+async def handle_global_voice_command(data: GlobalVoiceCommandRequest, db: Session = Depends(get_db)):
     t0 = time.perf_counter()
     grns = _grn_summaries_for_voice(db)
-    cmd = parse_global_voice_command(
+    cmd = await _route_global_voice_with_groq(
         transcript=data.transcript,
         current_page=data.current_page,
         grns=grns,
@@ -886,14 +1503,24 @@ def handle_global_voice_command(data: GlobalVoiceCommandRequest, db: Session = D
         context_key=data.context_id or "global",
     )
     it = cmd.get("intent_timings", {})
+    total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    path = cmd.get("latency_path") or ("groq_nlu" if cmd.get("classification_method") == "groq_nlu" else "fast_deterministic")
+    nlu_ms = round(float(it.get("normalization_ms", 0.0) or 0.0) + float(it.get("classification_ms", 0.0) or 0.0), 2)
     return {
         "transcript": data.transcript,
         "command": cmd,
+        "latency_path": path,
+        "timing_ms": {
+            "asr_ms": 0.0,
+            "nlu_ms": nlu_ms if path == "fast_deterministic" else total_ms,
+            "total_ms": total_ms,
+            "path": path,
+        },
         "timings": {
             "normalization_ms": it.get("normalization_ms", 0.0),
             "classification_ms": it.get("classification_ms", 0.0),
             "execution_ms": it.get("execution_ms", 0.0),
-            "total_backend_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+            "total_backend_ms": total_ms,
         },
     }
 
@@ -932,7 +1559,7 @@ async def handle_global_voice_command_audio(request: Request, db: Session = Depe
 
     wav_meta = _validate_wav_metadata(audio_bytes)
     lang_hint = None if (not language or language == "unknown") else language
-    asr_res = transcribe_audio_sarvam(
+    asr_res = _transcribe_audio(
         audio_bytes=audio_bytes,
         filename=audio_filename,
         content_type=audio_content_type,
@@ -962,14 +1589,18 @@ async def handle_global_voice_command_audio(request: Request, db: Session = Depe
         }
 
     grns = _grn_summaries_for_voice(db)
-    cmd = parse_global_voice_command(
+    cmd = await _route_global_voice_with_groq(
         transcript=asr_res.transcript,
         current_page=current_page,
         grns=grns,
         selected_grn_id=selected_grn_id,
         language=asr_res.detected_language or language,
+        context_key="global",
     )
     it = cmd.get("intent_timings", {})
+    total_ms = round((time.perf_counter() - t_req_start) * 1000.0, 2)
+    path = cmd.get("latency_path") or ("groq_nlu" if cmd.get("classification_method") == "groq_nlu" else "fast_deterministic")
+    nlu_ms = round(max(0.0, total_ms - float(asr_res.latency_ms or 0.0)), 2)
     return {
         "transcript": asr_res.transcript,
         "empty_asr": False,
@@ -977,13 +1608,20 @@ async def handle_global_voice_command_audio(request: Request, db: Session = Depe
         "asr_model": asr_res.model,
         "detected_language": asr_res.detected_language or language,
         "latency_ms": asr_res.latency_ms,
+        "latency_path": path,
+        "timing_ms": {
+            "asr_ms": round(float(asr_res.latency_ms or 0.0), 2),
+            "nlu_ms": nlu_ms,
+            "total_ms": total_ms,
+            "path": path,
+        },
         "command": cmd,
         "timings": {
             "sarvam_api_ms": asr_res.latency_ms,
             "normalization_ms": it.get("normalization_ms", 0.0),
             "classification_ms": it.get("classification_ms", 0.0),
             "execution_ms": it.get("execution_ms", 0.0),
-            "total_backend_ms": round((time.perf_counter() - t_req_start) * 1000.0, 3),
+            "total_backend_ms": total_ms,
             "wav_meta": wav_meta,
         },
     }
@@ -1070,7 +1708,7 @@ async def process_voice_form_audio(request: Request, db: Session = Depends(get_d
     known_suppliers, active_pos = _load_receiving_context(db)
     keyterms = build_dynamic_keyterms(known_suppliers, active_pos)
 
-    asr_res = transcribe_audio_sarvam(
+    asr_res = _transcribe_audio(
         audio_bytes=audio_bytes,
         filename=audio_filename,
         content_type=audio_content_type,
@@ -1115,6 +1753,112 @@ async def process_voice_form_audio(request: Request, db: Session = Depends(get_d
     if dedup_key:
         PROCESSED_SEQUENCES[dedup_key] = res
     return res
+
+class TTSRequest(BaseModel):
+    text: str
+    lang: str = "ta_en"
+
+
+@app.post("/api/tts")
+async def tts_endpoint(data: TTSRequest):
+    try:
+        mp3_bytes = await synthesize_speech_mp3(data.text, data.lang)
+        return Response(content=mp3_bytes, media_type="audio/mpeg")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Neural TTS unavailable: {type(exc).__name__}")
+
+
+# ----------------- Stateful Voice Copilot API -----------------
+
+class CopilotTurnRequest(BaseModel):
+    session_id: str
+    transcript: str
+    ui_context: Optional[Dict[str, Any]] = None
+    dry_run: bool = False
+
+
+class CopilotInjectInvoiceRequest(BaseModel):
+    session_id: str
+    scanned: Dict[str, Any]
+
+
+@app.post("/api/copilot/turn")
+async def copilot_turn_endpoint(data: CopilotTurnRequest, db: Session = Depends(get_db)):
+    return await process_copilot_turn(
+        db=db,
+        session_id=data.session_id,
+        transcript=data.transcript,
+        ui_context=data.ui_context,
+        dry_run=data.dry_run,
+    )
+
+
+@app.post("/api/copilot/inject-invoice")
+def copilot_inject_invoice_endpoint(data: CopilotInjectInvoiceRequest, db: Session = Depends(get_db)):
+    return inject_scanned_invoice_into_copilot(data.session_id, db, data.scanned)
+
+
+@app.post("/api/copilot/audio")
+async def copilot_audio_endpoint(request: Request, db: Session = Depends(get_db)):
+    async with request.form(max_files=1, max_fields=5, max_part_size=MAX_AUDIO_BYTES) as form:
+        audio = form.get("audio")
+        session_id = form.get("session_id") or "copilot-default"
+        language = form.get("language") or "unknown"
+        ui_context_raw = form.get("ui_context")
+        dry_run_raw = form.get("dry_run")
+        dry_run = str(dry_run_raw or "").strip().lower() in ("true", "1", "yes")
+
+        if not audio or not hasattr(audio, "read"):
+            raise HTTPException(status_code=422, detail="Missing audio file")
+        audio_bytes = await _read_audio_with_limit(request, audio, MAX_AUDIO_BYTES)
+        audio_filename = audio.filename or "utterance.wav"
+        audio_content_type = audio.content_type or "audio/wav"
+
+    ui_ctx = None
+    if isinstance(ui_context_raw, str) and ui_context_raw.strip():
+        try:
+            ui_ctx = json.loads(ui_context_raw)
+        except json.JSONDecodeError:
+            ui_ctx = None
+
+    known_suppliers, active_pos = _load_receiving_context(db)
+    keyterms = build_dynamic_keyterms(known_suppliers, active_pos)
+    lang_hint = None if (not language or language == "unknown") else language
+
+    asr_res = _transcribe_audio(
+        audio_bytes=audio_bytes,
+        filename=audio_filename,
+        content_type=audio_content_type,
+        keyterms=keyterms,
+        language_code=lang_hint,
+    )
+    if asr_res.error:
+        raise HTTPException(
+            status_code=503,
+            detail={"message": asr_res.error, "fallback": "web_speech"},
+        )
+    if not asr_res.transcript:
+        return {
+            "session_id": str(session_id),
+            "transcript": "",
+            "empty_asr": True,
+            "action": "ASK_CLARIFICATION",
+            "reply_text": "Satham kekkala, marupadiyum sollunga?",
+            "ui_command": "none",
+            "card_data": {},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(float(asr_res.latency_ms or 0.0), 2), "nlu_ms": 0.0, "total_ms": round(float(asr_res.latency_ms or 0.0), 2), "path": "fast_deterministic"},
+        }
+
+    return await process_copilot_turn(
+        db=db,
+        session_id=str(session_id),
+        transcript=asr_res.transcript,
+        ui_context=ui_ctx,
+        asr_ms=float(asr_res.latency_ms or 0.0),
+        dry_run=dry_run,
+    )
+
 
 # ----------------- Static Frontend Mount -----------------
 static_dir = os.path.join(os.path.dirname(__file__), "..", "frontend")

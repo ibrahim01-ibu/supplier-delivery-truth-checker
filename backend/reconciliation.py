@@ -62,6 +62,24 @@ class DeliveryReconciliationSummary:
 def round_currency(val: float) -> float:
     return round(float(val), 2)
 
+
+def compute_received_quantity(
+    container_count: int = 0,
+    units_per_container: int = 0,
+    loose_units: int = 0,
+    direct_received_qty: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Deterministic compound packaging conversion: (containers * units_per) + loose."""
+    c = int(container_count or 0)
+    u = int(units_per_container or 0)
+    l = int(loose_units or 0)
+    if c > 0 and u > 0:
+        qty = float((c * u) + l)
+        formula = f"{c} × {u}" + (f" + {l}" if l > 0 else "") + f" = {qty:g}"
+        return {"received_qty": qty, "formula": formula}
+    qty = float(direct_received_qty or 0.0)
+    return {"received_qty": qty, "formula": f"{qty:g}"}
+
 def reconcile_line_item(
     item_name: str,
     unit: str,

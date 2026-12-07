@@ -8,89 +8,84 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+Tamil:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=20261206e" />
 </head>
 <body>
   <div id="app-root">
 
-    <!-- ============ PAGE: WELCOME ============ -->
-    <div class="page page-welcome" id="page-welcome">
-      <div class="welcome-container">
-        <div class="welcome-brand">
-          <div class="welcome-logo">
-            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 22l6 6L44 8"/><path d="M42 24v14a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V10a4 4 0 0 1 4-4h22"/></svg>
-          </div>
-          <h1 class="welcome-title">Supplier Delivery<br>Truth Checker</h1>
+    <!-- ============ 15-SECOND LIVE SOUNDCHECK ONBOARDING ============ -->
+    <div class="onboarding-flow" id="onboarding-flow">
+      <div class="onb-topbar">
+        <div class="onb-dots" aria-label="Onboarding progress">
+          <span class="onb-dot is-active" id="onb-dot-1"></span>
+          <span class="onb-dot" id="onb-dot-2"></span>
         </div>
-        <p class="welcome-tagline">Your deliveries. Your voice. Verified.</p>
-        <p class="welcome-desc">Record incoming goods, verify discrepancies, and control your workspace using natural speech.</p>
-        <div class="welcome-actions">
-          <button class="btn btn-primary btn-lg" id="btn-welcome-start" type="button">Get Started</button>
-          <button class="btn btn-ghost btn-lg" id="btn-welcome-how" type="button">See How It Works</button>
-        </div>
-        <div class="welcome-visual" aria-hidden="true">
-          <div class="welcome-float welcome-float-1">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
-          </div>
-          <div class="welcome-float welcome-float-2">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-          </div>
-          <div class="welcome-float welcome-float-3">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-          </div>
-        </div>
+        <button type="button" class="onb-skip-btn" id="btn-onb-skip">Skip</button>
       </div>
-    </div>
 
-    <!-- ============ PAGE: ONBOARDING ============ -->
-    <div class="page page-onboarding hidden" id="page-onboarding">
-      <div class="onboarding-container">
-        <div class="onboarding-progress">
-          <div class="onboarding-dot active" data-step="0"></div>
-          <div class="onboarding-dot" data-step="1"></div>
-          <div class="onboarding-dot" data-step="2"></div>
+      <!-- Step 1: Language & Instant Hardware Unlock -->
+      <div class="onb-step is-active" id="onb-step-1">
+        <div class="onb-brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 22l6 6L44 8"/><path d="M42 24v14a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V10a4 4 0 0 1 4-4h22"/></svg>
         </div>
-        <div class="onboarding-slides">
-          <div class="onboarding-slide active" data-slide="0">
-            <div class="onboarding-icon">
-              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2"><path d="M24 4a6 6 0 0 0-6 6v16a6 6 0 0 0 12 0V10a6 6 0 0 0-6-6z"/><path d="M38 20v6a14 14 0 0 1-28 0v-6"/><line x1="24" y1="40" x2="24" y2="46"/><line x1="16" y1="46" x2="32" y2="46"/></svg>
-            </div>
-            <span class="onboarding-step-label">Step 1 · Receive by speaking</span>
-            <h2 class="onboarding-title">Your voice records the delivery.</h2>
-            <p class="onboarding-text">Speak supplier, item, quantity, shortage, and damage details using Tamil-English code-mixed speech. The system checks the PO and invoice, asks for clarification if needed, and prepares a GRN for your confirmation.</p>
-            <div class="onboarding-example">“I received 45 boxes. Five are damaged.”</div>
-          </div>
-          <div class="onboarding-slide" data-slide="1">
-            <div class="onboarding-icon">
-              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="36" height="36" rx="4"/><line x1="6" y1="18" x2="42" y2="18"/><line x1="18" y1="6" x2="18" y2="42"/><path d="M26 28l4 4 8-8"/></svg>
-            </div>
-            <span class="onboarding-step-label">Step 2 · Control your workspace</span>
-            <h2 class="onboarding-title">Your entire workspace responds to voice.</h2>
-            <p class="onboarding-text">The microphone is available on every page. Global navigation commands run outside an active receiving session; during active receiving, the receiving workflow retains priority.</p>
-            <div class="onboarding-chips">
-              <span class="cmd-chip">“Open home.”</span>
-              <span class="cmd-chip">“Open delivery history.”</span>
-              <span class="cmd-chip">“Show latest GRN.”</span>
-              <span class="cmd-chip">“Download the latest report.”</span>
-              <span class="cmd-chip">“Switch to dark mode.”</span>
-              <span class="cmd-chip">“Help.”</span>
-            </div>
-          </div>
-          <div class="onboarding-slide" data-slide="2">
-            <div class="onboarding-icon">
-              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2"><path d="M28 4H12a4 4 0 0 0-4 4v32a4 4 0 0 0 4 4h24a4 4 0 0 0 4-4V16z"/><polyline points="28 4 28 16 40 16"/><line x1="32" y1="26" x2="16" y2="26"/><line x1="32" y1="34" x2="16" y2="34"/></svg>
-            </div>
-            <span class="onboarding-step-label">Step 3 · Shake to activate</span>
-            <h2 class="onboarding-title">Your phone can wake the microphone.</h2>
-            <p class="onboarding-text">Optionally shake a supported phone to start global listening. It is disabled by default, may require motion permission, and never approves, submits, confirms, or downloads anything. The microphone button always remains available.</p>
-            <button class="btn btn-sm btn-ghost onboarding-config-btn" id="btn-onboard-configure-voice" type="button">Configure voice controls</button>
-          </div>
+        <h1 class="onb-headline">Catch shortages before the truck leaves.</h1>
+        <p class="onb-subline">Speak in your language. Snap proof. Protect your cash.</p>
+        <div class="onb-lang-grid" role="group" aria-label="Select preferred voice language">
+          <button type="button" class="onb-lang-card is-selected" data-onb-lang="ta-IN">
+            <span class="onb-lang-copy">
+              <span class="onb-lang-title">தமிழ் / Tanglish</span>
+              <span class="onb-lang-sub">Speak naturally in Tamil + English</span>
+            </span>
+            <span class="onb-lang-chevron" aria-hidden="true">→</span>
+          </button>
+          <button type="button" class="onb-lang-card" data-onb-lang="hi-IN">
+            <span class="onb-lang-copy">
+              <span class="onb-lang-title">हिन्दी / Hinglish</span>
+              <span class="onb-lang-sub">Speak naturally in Hindi + English</span>
+            </span>
+            <span class="onb-lang-chevron" aria-hidden="true">→</span>
+          </button>
+          <button type="button" class="onb-lang-card" data-onb-lang="en-IN">
+            <span class="onb-lang-copy">
+              <span class="onb-lang-title">English</span>
+              <span class="onb-lang-sub">Speak in Indian English</span>
+            </span>
+            <span class="onb-lang-chevron" aria-hidden="true">→</span>
+          </button>
         </div>
-        <div class="onboarding-actions">
-          <button class="btn btn-ghost" id="btn-onboard-back" type="button" disabled>Back</button>
-          <button class="btn btn-primary" id="btn-onboard-next" type="button">Continue</button>
-          <button class="btn btn-ghost" id="btn-onboard-skip" type="button">Skip</button>
+        <p class="onb-hint">Tapping a language enables voice &amp; shake-to-speak.</p>
+      </div>
+
+      <!-- Step 2: Live 5-Second Soundcheck -->
+      <div class="onb-step hidden" id="onb-step-2">
+        <div class="onb-ref-pill">Sample Bill: Copper Wire · 100 pcs</div>
+
+        <div class="onb-orb-stage">
+          <div class="onb-orb-ring" id="onb-orb-ring" aria-hidden="true"></div>
+          <button type="button" class="onb-orb-btn" id="onb-orb-btn" aria-label="Tap to start 5-second live soundcheck">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          </button>
         </div>
+        <div class="onb-orb-status" id="onb-orb-status">Tap orb or shake phone to test</div>
+
+        <div class="onb-prompt-card">
+          <div class="onb-prompt-label" id="onb-prompt-label">Shake phone or tap orb and say:</div>
+          <div class="onb-prompt-quote" id="onb-prompt-quote">“8 petti vandhirukku, 12 piece each, 2 damaged”</div>
+        </div>
+
+        <div class="onb-mic-hint hidden" id="onb-mic-hint">Mic blocked — you can still use Simulate or Wispr Flow</div>
+
+        <div class="onb-result-card hidden" id="onb-result-card">
+          <div class="onb-result-head">
+            <span class="onb-result-title">Soundcheck Verified</span>
+            <span class="latency-pill" id="onb-res-latency">⚡ 0ms</span>
+          </div>
+          <div class="onb-result-row"><strong>Heard:</strong> <span id="onb-res-heard">—</span></div>
+          <div class="onb-result-row"><strong>Deterministic Math:</strong> <span id="onb-res-math">—</span></div>
+          <button type="button" class="btn btn-primary btn-lg onb-enter-btn" id="btn-onb-enter">Enter Truth Checker →</button>
+        </div>
+
+        <button type="button" class="onb-sim-link" id="btn-onb-simulate">No mic? Simulate voice check</button>
       </div>
     </div>
 
@@ -141,6 +136,7 @@
           </div>
         </div>
         <div class="top-bar-right">
+          <span class="latency-pill hidden" id="copilot-latency-pill" title="Copilot latency"></span>
           <button class="shake-badge hidden" id="shake-active-badge" type="button" title="Shake to Activate is enabled (click to disable)">Shake On</button>
           <button class="global-mic-pill" id="global-mic-btn" type="button" data-global-state="idle" title="Tap to speak" aria-label="Global voice control: Tap to speak">
             <span class="global-mic-dot" aria-hidden="true"></span>
@@ -189,6 +185,31 @@
             </div>
           </div>
 
+          <!-- Voice-First Copilot Shell -->
+          <div class="copilot-shell card" id="copilot-shell">
+            <div class="copilot-stream" id="copilot-stream" aria-live="polite">
+              <div class="copilot-empty-prompts" id="copilot-empty-prompts">
+                <p class="copilot-welcome">Speak naturally in Tamil, Tanglish, or English — I'll calculate everything deterministically and update your ledger.</p>
+                <div class="copilot-chip-row">
+                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Bill scan pannu">Scan a bill</button>
+                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Kumar Electricals 100 copper wire bill, 8 petti 12 piece each, 2 damaged">Log delivery by voice</button>
+                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Kumar Electricals evlo pending loss?">Check Kumar Electricals risk</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="copilot-command-bar" id="copilot-command-bar">
+              <button type="button" class="copilot-orb" id="btn-copilot-orb" aria-label="Tap to speak to Voice Copilot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                <span id="copilot-orb-label">Tap to Speak</span>
+              </button>
+              <form class="copilot-dictate-form" id="copilot-dictate-form">
+                <input type="text" id="copilot-dictate-input" placeholder="Or dictate with Wispr Flow..." aria-label="Dictate to Voice Copilot" />
+                <button type="submit" id="btn-copilot-send" class="btn btn-primary btn-sm">Send</button>
+              </form>
+            </div>
+          </div>
+
           <div class="dashboard-grid">
             <!-- Primary CTA -->
             <div class="dash-card dash-cta">
@@ -200,10 +221,18 @@
                   <span class="cmd-chip">“Show my latest GRN.”</span>
                   <span class="cmd-chip">“Download the latest report.”</span>
                 </div>
-                <button class="btn btn-primary btn-lg" id="btn-dash-receive" type="button">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
-                  Start Receiving
-                </button>
+                <div class="hero-cta-actions">
+                  <button class="btn btn-primary btn-lg" id="btn-hero-scan-receive" type="button">
+                    Scan Paper Invoice &amp; Receive
+                  </button>
+                  <button class="btn btn-secondary btn-lg" id="btn-hero-quick-receive" type="button">
+                    Quick Voice Receive (No PO)
+                  </button>
+                  <button class="btn btn-ghost btn-lg" id="btn-dash-receive" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                    Start Receiving
+                  </button>
+                </div>
               </div>
               <div class="dash-cta-visual" aria-hidden="true">
                 <div class="dash-cta-ring"></div>
@@ -243,6 +272,10 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
                   <span>Add Supplier Invoice</span>
                 </button>
+                <button class="dash-action-btn" id="btn-dash-scan-invoice" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                  <span>Scan Paper Invoice</span>
+                </button>
               </div>
             </div>
 
@@ -270,6 +303,7 @@
                 </div>
                 <div class="status-badges-right">
                   <span class="asr-badge" id="asr-engine-badge">ASR: Checking</span>
+                  <span class="latency-pill hidden" id="voice-latency-pill" title="End-to-end voice latency"></span>
                   <div class="session-badge" id="session-badge">Session idle</div>
                 </div>
               </div>
@@ -321,10 +355,17 @@
                 </button>
               </div>
 
-              <form id="text-fallback-row" class="text-fallback-row hidden">
-                <input type="text" id="fallback-text-input" placeholder="Type spoken command (e.g. 50 bag வந்திருக்கு, 5 damage)" aria-label="Fallback text command" />
-                <button type="submit" id="btn-send-text" class="btn btn-primary btn-sm">Send</button>
+              <form id="text-fallback-row" class="text-fallback-row">
+                <input type="text" id="fallback-text-input" placeholder="Speak via mic or dictate with Wispr Flow..." aria-label="Voice or Wispr Flow dictation input" />
+                <button type="submit" id="btn-send-text" class="btn btn-primary btn-sm">Process</button>
               </form>
+              <div id="voice-retry-banner" class="retry-action-banner hidden" role="alert">
+                <span id="voice-retry-msg">Network timeout — connection slow.</span>
+                <div class="retry-action-btns">
+                  <button type="button" id="btn-voice-retry" class="btn btn-sm btn-primary">Retry</button>
+                  <button type="button" id="btn-voice-edit-manual" class="btn btn-sm btn-secondary">Edit Manually</button>
+                </div>
+              </div>
 
               <div class="voice-hints">
                 <span class="hint-title">Spoken commands</span>
@@ -369,9 +410,73 @@
                 </div>
               </div>
 
+              <div class="card panel zero-llm-math-card" id="zero-llm-math-card">
+                <div class="panel-header">
+                  <h3>Zero-LLM-Math Transparency</h3>
+                  <span class="badge">Deterministic Python</span>
+                </div>
+                <div class="zlm-steps">
+                  <div class="zlm-step">
+                    <span class="zlm-label">1. Heard (Raw Transcript)</span>
+                    <div class="zlm-value" id="zlm-heard">Waiting for voice or dictation input...</div>
+                  </div>
+                  <div class="zlm-step">
+                    <span class="zlm-label">2. Extracted Math (Editable)</span>
+                    <div class="zlm-value" id="zlm-extracted">Use steppers below when packaging math is detected.</div>
+                  </div>
+                  <div class="zlm-step">
+                    <span class="zlm-label">3. Deterministic Reconciliation</span>
+                    <div class="zlm-value" id="zlm-reconcile">Billed: — | Shortage: — | Damaged: — | Disputed Value: ₹0.00</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card panel unit-math-card hidden" id="unit-math-card">
+                <div class="panel-header">
+                  <h3>Confirm / Edit Packaging Math</h3>
+                  <span class="badge" id="unit-math-formula">0</span>
+                </div>
+                <div class="unit-math-grid">
+                  <div class="stepper-field">
+                    <label>Containers / Petti</label>
+                    <div class="stepper-ctrl">
+                      <button type="button" class="btn btn-sm btn-ghost" data-math-adj="container_count:-1">-</button>
+                      <input type="number" id="math-containers" min="0" value="0" />
+                      <button type="button" class="btn btn-sm btn-ghost" data-math-adj="container_count:1">+</button>
+                    </div>
+                  </div>
+                  <div class="stepper-field">
+                    <label>Units / Container</label>
+                    <div class="stepper-ctrl">
+                      <button type="button" class="btn btn-sm btn-ghost" data-math-adj="units_per_container:-1">-</button>
+                      <input type="number" id="math-per-container" min="0" value="0" />
+                      <button type="button" class="btn btn-sm btn-ghost" data-math-adj="units_per_container:1">+</button>
+                    </div>
+                  </div>
+                  <div class="stepper-field">
+                    <label>Loose Units</label>
+                    <div class="stepper-ctrl">
+                      <button type="button" class="btn btn-sm btn-ghost" data-math-adj="loose_units:-1">-</button>
+                      <input type="number" id="math-loose" min="0" value="0" />
+                      <button type="button" class="btn btn-sm btn-ghost" data-math-adj="loose_units:1">+</button>
+                    </div>
+                  </div>
+                  <div class="stepper-field">
+                    <label>Damaged Units</label>
+                    <div class="stepper-ctrl">
+                      <button type="button" class="btn btn-sm btn-ghost" data-math-adj="damaged_units:-1">-</button>
+                      <input type="number" id="math-damaged" min="0" value="0" />
+                      <button type="button" class="btn btn-sm btn-ghost" data-math-adj="damaged_units:1">+</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="unit-math-summary" id="unit-math-summary">0 received | 0 damaged | 0 usable</div>
+                <button type="button" id="btn-apply-unit-math" class="btn btn-sm btn-primary">Confirm & Apply Math</button>
+              </div>
+
               <div class="card panel">
                 <div class="panel-header">
-                  <h2>Reconciliation and debit note</h2>
+                  <h2>Reconciliation and Commercial Discrepancy Memo</h2>
                   <span class="badge" id="reconciliation-badge">Ready</span>
                 </div>
                 <div class="metrics-grid">
@@ -390,10 +495,21 @@
                 </div>
                 <div class="debit-note-preview" id="debit-note-box">
                   <div class="debit-header">
-                    <span class="debit-title">Supplier debit note deduction</span>
+                    <span class="debit-title">Commercial Discrepancy Memo deduction</span>
                     <span class="debit-amount" id="debit-amount">₹0.00</span>
                   </div>
                   <div class="debit-note-sub" id="debit-reason">No deductions calculated yet</div>
+                </div>
+                <div class="evidence-share-bar" id="evidence-share-bar">
+                  <input type="file" id="evidence-photo-input" accept="image/*" capture="environment" class="hidden" />
+                  <button type="button" id="btn-capture-evidence" class="btn btn-sm btn-secondary">Capture Evidence Photo</button>
+                  <button type="button" id="btn-share-evidence-whatsapp" class="btn btn-sm btn-primary" disabled title="Capture an evidence photo or complete a GRN first">Share Evidence + Message</button>
+                  <button type="button" id="btn-whatsapp-text-fallback" class="btn btn-sm btn-ghost">Open WhatsApp (Text)</button>
+                  <button type="button" id="btn-view-supplier-scorecard" class="btn btn-sm btn-secondary">View Supplier Risk Scorecard →</button>
+                </div>
+                <div class="evidence-preview-row hidden" id="evidence-preview-row">
+                  <img id="evidence-preview-img" alt="Timestamped evidence preview" />
+                  <span class="evidence-meta-text" id="evidence-meta-text"></span>
                 </div>
               </div>
             </div>
@@ -427,6 +543,18 @@
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               Refresh
             </button>
+          </div>
+          <div class="card supplier-reliability-card hidden" id="supplier-reliability-card">
+            <div class="supplier-rel-header">
+              <strong id="sup-rel-name">Supplier Reliability</strong>
+              <select id="sup-rel-select" aria-label="Select supplier reliability summary"></select>
+            </div>
+            <div class="supplier-rel-metrics">
+              <div><span class="meta-k">Deliveries</span><strong id="sup-rel-deliveries">0</strong></div>
+              <div><span class="meta-k">Discrepancies</span><strong id="sup-rel-discrepancies">0</strong></div>
+              <div><span class="meta-k">Disputed ₹</span><strong id="sup-rel-disputed">₹0.00</strong></div>
+              <div><span class="meta-k">Open Claims</span><strong id="sup-rel-open">0</strong></div>
+            </div>
           </div>
           <div class="card">
             <div id="grn-list-empty" class="empty-state">
@@ -602,12 +730,23 @@
                 </div>
               </div>
               <div class="settings-subsection">
+                <h4>Hands-Free Voice Loop</h4>
+                <div class="setting-row">
+                  <label for="toggle-handsfree-loop">Auto-listen after prompt</label>
+                  <label class="switch-control">
+                    <input type="checkbox" id="toggle-handsfree-loop" checked />
+                    <span id="handsfree-toggle-label">Enabled</span>
+                  </label>
+                </div>
+                <p class="setting-hint">Automatically re-arms the microphone after voice prompts so you can say Confirm, Take photo, or Send WhatsApp hands-free.</p>
+              </div>
+              <div class="settings-subsection">
                 <h4>Shake to Activate</h4>
                 <div class="setting-row">
                   <label for="toggle-shake-activate">Shake to Activate</label>
                   <label class="switch-control">
-                    <input type="checkbox" id="toggle-shake-activate" />
-                    <span id="shake-toggle-label">Disabled</span>
+                    <input type="checkbox" id="toggle-shake-activate" checked />
+                    <span id="shake-toggle-label">Enabled</span>
                   </label>
                 </div>
                 <div class="setting-row hidden" id="row-disable-shake">
@@ -618,7 +757,7 @@
                   <label>Motion sensor permission</label>
                   <span class="setting-value" id="motion-permission-status">Checking...</span>
                 </div>
-                <p class="setting-hint" id="shake-explanation">Optional smartphone gesture (disabled by default) that only starts microphone listening. Requires device motion support; never confirms, submits, or downloads anything. The microphone button remains available regardless of shake settings.</p>
+                <p class="setting-hint" id="shake-explanation">Optional smartphone gesture (enabled by default) that starts microphone listening. Requires device motion support; never confirms, submits, or downloads anything. The microphone button remains available regardless of shake settings.</p>
               </div>
             </div>
             <div class="card settings-card">
@@ -640,13 +779,20 @@
               <h3>Onboarding</h3>
               <div class="setting-row">
                 <label>Introduction</label>
-                <button class="btn btn-sm btn-ghost" id="btn-replay-onboarding" type="button">Replay introduction</button>
+                <button class="btn btn-sm btn-ghost" id="btn-replay-onboarding" type="button">Replay 15s Soundcheck</button>
               </div>
             </div>
             <div class="card settings-card">
               <h3>About</h3>
               <p class="setting-about">Supplier Delivery Truth Checker — Voice-first supplier delivery verification for India's small businesses. Built for the Build for Bharat Hackathon.</p>
-              <p class="setting-about-tech">Sarvam Saaras v4 · Tamil + English codemix · FastAPI · SQLite</p>
+              <p class="setting-about-tech">Sarvam Saaras v4 · Groq NLU &amp; Vision · FastAPI · SQLite</p>
+            </div>
+            <div class="card settings-card">
+              <h3>Demo Stage Controls</h3>
+              <div class="setting-row">
+                <label>Reset workspace to clean demo dataset</label>
+                <button class="btn btn-sm btn-ghost" id="btn-reset-demo" type="button">Reset Demo Data</button>
+              </div>
             </div>
           </div>
         </section>
@@ -745,6 +891,15 @@
             <div class="modal-voice-heard" id="inv-voice-heard"></div>
           </div>
         </div>
+        <div class="scan-invoice-bar">
+          <input type="file" id="inv-scan-file" accept="image/*" capture="environment" class="hidden" />
+          <button type="button" id="btn-scan-invoice" class="btn btn-sm btn-secondary">Scan Paper Invoice</button>
+          <span id="inv-scan-status" class="setting-hint">Upload or capture a paper invoice to pre-fill fields.</span>
+          <div id="inv-scan-retry-row" class="retry-action-btns hidden">
+            <button type="button" id="btn-scan-retry" class="btn btn-sm btn-primary">Retry</button>
+            <button type="button" id="btn-scan-manual" class="btn btn-sm btn-ghost">Edit Manually</button>
+          </div>
+        </div>
         <form id="form-create-invoice">
           <div class="form-row">
             <div class="form-group">
@@ -752,8 +907,8 @@
               <input type="text" id="inv-input-number" required placeholder="INV-8821" />
             </div>
             <div class="form-group">
-              <label for="inv-input-po">PO reference</label>
-              <input type="text" id="inv-input-po" required placeholder="PO-501" />
+              <label for="inv-input-po">PO reference (optional)</label>
+              <input type="text" id="inv-input-po" placeholder="Optional — leave blank for PO-free" />
             </div>
           </div>
           <div class="form-group form-group-spaced">
@@ -779,7 +934,8 @@
           <button type="button" id="btn-add-inv-row" class="btn btn-sm btn-ghost">+ Add item</button>
           <div class="modal-actions">
             <button type="button" id="btn-cancel-invoice" class="btn btn-ghost">Cancel</button>
-            <button type="submit" class="btn btn-primary">Save invoice</button>
+            <button type="submit" class="btn btn-secondary">Save invoice</button>
+            <button type="button" id="btn-receive-from-invoice" class="btn btn-primary">Save &amp; Start Receiving</button>
           </div>
         </form>
       </div>
@@ -847,6 +1003,6 @@
     </div>
   </div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=20261206e"></script>
 </body>
 </html>

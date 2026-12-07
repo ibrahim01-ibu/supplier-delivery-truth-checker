@@ -1,0 +1,835 @@
+"""Stateful Voice Orchestrator (Copilot) for Supplier Delivery Truth Checker.
+
+Strict AI-vs-Math Boundary:
+- Groq (qwen/qwen3.8-27b) extracts intents, entities, missing fields, and UI actions ONLY.
+- Python (backend/reconciliation.py) performs 100% of quantity & rupee arithmetic.
+- Sub-5ms fast-path (fast_path_voice_intent) bypasses LLM for simple confirmations and UI actions.
+"""
+import json
+import logging
+import re
+import time
+import uuid
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session
+
+from backend.database import GoodsReceivedNote, GRNItem, Supplier, SupplierInvoice
+from backend.llm_extractor import (
+    NLU_MODEL,
+    _parse_llm_json,
+    _post_groq_chat,
+    get_groq_api_key,
+    is_groq_configured,
+)
+from backend.reconciliation import compute_received_quantity, reconcile_line_item, round_currency
+from backend.voice_parser import extract_spoken_quantities, fast_path_voice_intent, normalize_utterance
+
+logger = logging.getLogger("sdtc.voice_orchestrator")
+
+COPILOT_SESSIONS: Dict[str, Dict[str, Any]] = {}
+
+_ORCHESTRATOR_SYSTEM_PROMPT = """/no_think
+You are the Voice Copilot planner for a warehouse receiving app in Tamil Nadu, India.
+Users speak noisy Tamil, Tanglish (Romanized Tamil + English), or Indian English.
+Extract the user's intent and entities into strict JSON ONLY. NEVER calculate totals, shortages, or rupee amounts.
+Match partial supplier names against the provided known_suppliers list when possible.
+Return ONLY a valid JSON object matching this exact schema:
+{
+  "action": "COMPOUND_RECEIVE | ADD_SUPPLIER | CONFIRM_ACTIVE | ASK_CLARIFICATION | QUERY_SUPPLIER_RISK | OPEN_INVOICE_SCAN | OPEN_EVIDENCE_CAMERA | TRIGGER_WHATSAPP_SHARE | LIST_OPEN_DISPUTES | CANCEL_RESET",
+  "user_language": "ta_en | ta | en",
+  "supplier_name": null,
+  "supplier_phone": null,
+  "supplier_city": null,
+  "invoice_number": null,
+  "item": {
+    "name": null,
+    "billed_qty": null,
+    "unit_price": null,
+    "container_count": null,
+    "units_per_container": null,
+    "loose_units": 0,
+    "direct_received_qty": null,
+    "damaged_units": 0,
+    "unit_label": "piece"
+  },
+  "missing_fields": [],
+  "reply_text": "Short 1-2 sentence response in user language WITHOUT inventing calculated totals."
+}"""
+
+
+def get_or_create_copilot_session(session_id: str) -> Dict[str, Any]:
+    if session_id not in COPILOT_SESSIONS:
+        COPILOT_SESSIONS[session_id] = {
+            "session_id": session_id,
+            "history": [],
+            "active_supplier_id": None,
+            "active_supplier_name": None,
+            "active_invoice_id": None,
+            "active_invoice_number": None,
+            "active_grn_id": None,
+            "pending_draft": {},
+            "reconciled_preview": None,
+        }
+    return COPILOT_SESSIONS[session_id]
+
+
+def _append_history(sess: Dict[str, Any], role: str, text: str) -> None:
+    if not text:
+        return
+    sess["history"].append({"role": role, "text": text})
+    if len(sess["history"]) > 12:
+        sess["history"] = sess["history"][-12:]
+
+
+def _resolve_supplier(db: Session, supplier_name: Optional[str], create_if_missing: bool = False) -> Optional[Supplier]:
+    clean = (supplier_name or "").strip()
+    if not clean:
+        return None
+    all_sups = db.query(Supplier).all()
+    low = clean.lower()
+    for s in all_sups:
+        if s.name.lower() == low:
+            return s
+    for s in all_sups:
+        if low in s.name.lower() or s.name.lower() in low:
+            return s
+    tokens = {t for t in re.split(r"\W+", low) if len(t) >= 3}
+    best = None
+    best_score = 0
+    for s in all_sups:
+        s_tokens = {t for t in re.split(r"\W+", s.name.lower()) if len(t) >= 3}
+        score = len(tokens & s_tokens)
+        if score > best_score:
+            best_score = score
+            best = s
+    if best is not None and best_score > 0:
+        return best
+    if create_if_missing:
+        new_sup = Supplier(id=str(uuid.uuid4()), name=clean)
+        db.add(new_sup)
+        db.commit()
+        db.refresh(new_sup)
+        return new_sup
+    return None
+
+
+def _get_supplier_summary_data(db: Session, supp: Supplier) -> Dict[str, Any]:
+    row = db.query(
+        func.count(GoodsReceivedNote.id).label("total_deliveries"),
+        func.coalesce(func.sum(case((GoodsReceivedNote.total_discrepancy_value > 0, 1), else_=0)), 0).label("discrepancy_count"),
+        func.coalesce(func.sum(GoodsReceivedNote.total_discrepancy_value), 0.0).label("total_disputed_value"),
+        func.coalesce(func.sum(case((GoodsReceivedNote.dispute_status == "OPEN", 1), else_=0)), 0).label("open_claims_count"),
+        func.coalesce(func.sum(case((GoodsReceivedNote.dispute_status == "RESOLVED", 1), else_=0)), 0).label("resolved_claims_count"),
+    ).filter(GoodsReceivedNote.supplier_id == supp.id).one()
+    return {
+        "supplier_id": supp.id,
+        "supplier_name": supp.name,
+        "total_deliveries": int(row.total_deliveries or 0),
+        "discrepancy_count": int(row.discrepancy_count or 0),
+        "total_disputed_value": round_currency(row.total_disputed_value or 0.0),
+        "open_claims_count": int(row.open_claims_count or 0),
+        "resolved_claims_count": int(row.resolved_claims_count or 0),
+    }
+
+
+def inject_scanned_invoice_into_copilot(session_id: str, db: Session, scanned: Dict[str, Any]) -> Dict[str, Any]:
+    """Inject a camera-scanned invoice into the Copilot session context and draft."""
+    sess = get_or_create_copilot_session(session_id)
+    supp_name = scanned.get("supplier_name") or "Unknown Supplier"
+    supp = _resolve_supplier(db, supp_name, create_if_missing=True)
+    if supp:
+        sess["active_supplier_id"] = supp.id
+        sess["active_supplier_name"] = supp.name
+
+    inv_num = scanned.get("invoice_number") or f"INV-{datetime.utcnow().strftime('%H%M%S')}"
+    sess["active_invoice_number"] = inv_num
+    items = scanned.get("items") or []
+    first = items[0] if items else {}
+    item_name = first.get("name") or "Goods"
+    billed_qty = float(first.get("billed_qty") or 0.0)
+    unit_price = float(first.get("unit_price") or 0.0)
+    unit_label = first.get("unit") or "piece"
+
+    sess["pending_draft"] = {
+        "supplier_name": supp.name if supp else supp_name,
+        "invoice_number": inv_num,
+        "item": {
+            "name": item_name,
+            "billed_qty": billed_qty if billed_qty > 0 else None,
+            "unit_price": unit_price if unit_price > 0 else None,
+            "container_count": None,
+            "units_per_container": None,
+            "loose_units": 0,
+            "direct_received_qty": None,
+            "damaged_units": 0,
+            "unit_label": unit_label,
+        },
+    }
+    reply = f"{supp.name if supp else supp_name} bill {inv_num} loaded — {item_name} {billed_qty:g} {unit_label}. Evlo vandhirukku sollunga?"
+    _append_history(sess, "assistant", reply)
+    return {
+        "session_id": session_id,
+        "transcript": f"Scanned {inv_num}",
+        "action": "OPEN_INVOICE_SCAN",
+        "reply_text": reply,
+        "ui_command": "none",
+        "card_data": {"invoice": scanned, "draft": sess["pending_draft"]},
+        "auto_rearm_mic": True,
+        "timing_ms": {"asr_ms": 0.0, "nlu_ms": 0.0, "total_ms": 0.0, "path": "fast_deterministic"},
+    }
+
+
+def _safe_float(val: Any) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_int(val: Any, default: Optional[int] = None) -> Optional[int]:
+    if val is None or val == "":
+        return default
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        return default
+
+
+def _deterministic_fallback_plan(transcript: str, sess: Dict[str, Any], known_suppliers: List[Dict[str, str]]) -> Dict[str, Any]:
+    """Deterministic fallback planner when GROQ_API_KEY is unset or Groq fails."""
+    low = (transcript or "").lower().strip()
+    matched_sup = None
+    for s in known_suppliers:
+        s_low = s["name"].lower()
+        if s_low in low or any(tok in low for tok in re.split(r"\W+", s_low) if len(tok) >= 4):
+            matched_sup = s["name"]
+            break
+
+    if any(k in low for k in ("risk", "pending", "loss", "dispute", "claim", "evlo", "history", "scorecard")):
+        if any(k in low for k in ("all", "open disputes", "list")) and not matched_sup:
+            return {"action": "LIST_OPEN_DISPUTES", "user_language": "ta_en", "supplier_name": None, "item": {}, "reply_text": ""}
+        return {"action": "QUERY_SUPPLIER_RISK", "user_language": "ta_en", "supplier_name": matched_sup, "item": {}, "reply_text": ""}
+
+    if any(k in low for k in ("add supplier", "new supplier", "pudhu supplier")):
+        phone_m = re.search(r"\b\d{10}\b", transcript)
+        return {
+            "action": "ADD_SUPPLIER",
+            "user_language": "ta_en",
+            "supplier_name": matched_sup or transcript.split(",")[0].strip(),
+            "supplier_phone": phone_m.group(0) if phone_m else None,
+            "item": {},
+            "reply_text": "",
+        }
+
+    ext = extract_spoken_quantities(transcript)
+    norm_low = (ext.get("normalized_text") or normalize_utterance(transcript) or transcript).lower()
+    c_m = re.search(r"(\d+)\s*(?:petti|petty|peti|box|boxes|carton|cartons|crate|crates|பெட்டி|பெட்டிகள்)", norm_low)
+    u_m = re.search(r"(\d+)\s*(?:piece|pieces|pcs|pc|பீஸ்|எண்ணிக்கை)(?:\s*(?:each|per|ஈச்))?", norm_low)
+    l_m = re.search(r"(\d+)\s*(?:loose|லூஸ்)", norm_low)
+    b_m = re.search(r"(\d+)\s*(?:[a-z\s]{1,25})?\bbill\b", norm_low)
+    d_m = re.search(r"(\d+)\s*(?:damaged|damage|டேமேஜ்|சேதம்)", norm_low)
+
+    c_cnt = int(c_m.group(1)) if c_m else None
+    u_per = int(u_m.group(1)) if u_m else None
+    damaged_val = int(ext.get("damaged_qty") or (int(d_m.group(1)) if d_m else 0))
+
+    return {
+        "action": "COMPOUND_RECEIVE",
+        "user_language": "ta_en",
+        "supplier_name": matched_sup,
+        "item": {
+            "name": None,
+            "billed_qty": float(b_m.group(1)) if b_m else None,
+            "unit_price": None,
+            "container_count": c_cnt,
+            "units_per_container": u_per,
+            "loose_units": int(l_m.group(1)) if l_m else 0,
+            "direct_received_qty": ext.get("received_qty") if not c_cnt else None,
+            "damaged_units": damaged_val,
+            "unit_label": ext.get("unit") or "piece",
+        },
+        "missing_fields": [],
+        "reply_text": "",
+    }
+
+
+async def _call_groq_orchestrator(
+    transcript: str,
+    sess: Dict[str, Any],
+    known_suppliers: List[Dict[str, str]],
+    ui_context: Optional[Dict[str, Any]] = None,
+    timeout_seconds: float = 8.0,
+) -> Optional[Dict[str, Any]]:
+    api_key = get_groq_api_key()
+    if not api_key or not transcript.strip():
+        return None
+
+    compact_ctx = {
+        "known_suppliers": known_suppliers[:15],
+        "active_supplier": sess.get("active_supplier_name"),
+        "active_invoice": sess.get("active_invoice_number"),
+        "pending_draft": sess.get("pending_draft") or {},
+        "recent_history": sess.get("history", [])[-6:],
+        "ui_context": ui_context or {},
+    }
+    payload = {
+        "model": NLU_MODEL,
+        "temperature": 0.0,
+        "max_tokens": 320,
+        "reasoning_effort": "none",
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": _ORCHESTRATOR_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": f"/no_think\nContext: {json.dumps(compact_ctx, ensure_ascii=False)}\nUtterance: {transcript.strip()}",
+            },
+        ],
+    }
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    try:
+        resp = await _post_groq_chat(headers, payload, timeout_seconds)
+        if resp.status_code == 400 and "reasoning_effort" in resp.text:
+            payload.pop("reasoning_effort", None)
+            resp = await _post_groq_chat(headers, payload, timeout_seconds)
+        if resp.status_code != 200:
+            logger.warning("Groq orchestrator HTTP %s", resp.status_code)
+            return None
+        data = resp.json()
+        raw_content = data["choices"][0]["message"]["content"]
+        return _parse_llm_json(raw_content)
+    except Exception as exc:
+        logger.warning("Groq orchestrator error: %s", type(exc).__name__)
+        return None
+
+
+def _persist_active_preview(db: Session, sess: Dict[str, Any]) -> Dict[str, Any]:
+    preview = sess.get("reconciled_preview")
+    if not preview:
+        return {"saved": False}
+
+    supp = _resolve_supplier(db, preview.get("supplier_name"), create_if_missing=True)
+    grn_num = f"GRN-{datetime.utcnow().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
+    discrepancy_val = float(preview.get("discrepancy_cost") or 0.0)
+    dispute_status = "OPEN" if discrepancy_val > 0 else "NONE"
+    status = "ACCEPTED_WITH_DISCREPANCY" if discrepancy_val > 0 else "ACCEPTED"
+
+    grn = GoodsReceivedNote(
+        id=str(uuid.uuid4()),
+        grn_number=grn_num,
+        po_id=None,
+        invoice_id=sess.get("active_invoice_id"),
+        supplier_id=supp.id,
+        receiver_name="Voice Copilot",
+        status=status,
+        dispute_status=dispute_status,
+        total_accepted_value=float(preview.get("accepted_value") or 0.0),
+        total_discrepancy_value=discrepancy_val,
+    )
+    grn.items = [
+        GRNItem(
+            id=str(uuid.uuid4()),
+            grn_id=grn.id,
+            item_name=preview["item_name"],
+            po_qty=float(preview.get("billed_qty") or 0.0),
+            invoiced_qty=float(preview.get("billed_qty") or 0.0),
+            received_qty=float(preview.get("received_qty") or 0.0),
+            damaged_qty=float(preview.get("damaged_qty") or 0.0),
+            missing_qty=float(preview.get("missing_qty") or 0.0),
+            accepted_qty=float(preview.get("accepted_qty") or 0.0),
+            unit=preview.get("unit_label") or "piece",
+            unit_price=float(preview.get("unit_price") or 0.0),
+            discrepancy_type=preview.get("discrepancy_type") or "NONE",
+            discrepancy_cost=discrepancy_val,
+            remarks=preview.get("remarks") or "",
+        )
+    ]
+    db.add(grn)
+    db.commit()
+    db.refresh(grn)
+
+    sess["active_grn_id"] = grn.id
+    sess["pending_draft"] = {}
+    sess["reconciled_preview"] = None
+
+    return {
+        "saved": True,
+        "grn_id": grn.id,
+        "grn_number": grn.grn_number,
+        "supplier_id": supp.id,
+        "supplier_name": supp.name,
+        "status": grn.status,
+        "dispute_status": grn.dispute_status,
+        "total_accepted_value": grn.total_accepted_value,
+        "total_discrepancy_value": grn.total_discrepancy_value,
+        "item_name": preview["item_name"],
+    }
+
+
+async def process_copilot_turn(
+    db: Session,
+    session_id: str,
+    transcript: str,
+    ui_context: Optional[Dict[str, Any]] = None,
+    asr_ms: float = 0.0,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Execute one Stateful Voice Copilot turn with strict AI-vs-Math separation."""
+    t0 = time.perf_counter()
+    clean_text = (transcript or "").strip()
+
+    if dry_run:
+        ephemeral_sess: Dict[str, Any] = {
+            "session_id": session_id,
+            "history": [],
+            "active_supplier_id": None,
+            "active_supplier_name": "Sample Supplier",
+            "active_invoice_id": None,
+            "active_invoice_number": None,
+            "active_grn_id": None,
+            "pending_draft": {},
+            "reconciled_preview": None,
+        }
+        t_nlu0 = time.perf_counter()
+        # Deterministic fast-path first on dry_run=True to cut onboarding latency
+        fb_plan = _deterministic_fallback_plan(clean_text, ephemeral_sess, [])
+        fb_item = fb_plan.get("item") if isinstance(fb_plan.get("item"), dict) else {}
+        fb_c = _safe_int(fb_item.get("container_count"), 0) or 0
+        fb_u = _safe_int(fb_item.get("units_per_container"), 0) or 0
+        fb_direct = _safe_float(fb_item.get("direct_received_qty"))
+        has_det_qty = (fb_c > 0 and fb_u > 0) or (fb_c == 0 and fb_direct is not None and fb_direct > 0)
+
+        if has_det_qty:
+            plan = fb_plan
+            path = "fast_deterministic"
+        else:
+            plan = None
+            path = "groq_orchestrator"
+            if is_groq_configured():
+                plan = await _call_groq_orchestrator(clean_text, ephemeral_sess, [], ui_context=ui_context)
+            if not plan:
+                plan = fb_plan
+                path = "fast_deterministic"
+        nlu_ms = round((time.perf_counter() - t_nlu0) * 1000.0, 2)
+
+        item = plan.get("item") if isinstance(plan.get("item"), dict) else {}
+        c_cnt = _safe_int(item.get("container_count"), 0) or 0
+        u_per = _safe_int(item.get("units_per_container"), 0) or 0
+        loose = _safe_int(item.get("loose_units"), 0) or 0
+        direct_qty = _safe_float(item.get("direct_received_qty"))
+        damaged = _safe_int(item.get("damaged_units"), 0) or 0
+        unit_label = str(item.get("unit_label") or "piece").strip().lower()
+
+        math_res = compute_received_quantity(
+            container_count=c_cnt,
+            units_per_container=u_per,
+            loose_units=loose,
+            direct_received_qty=direct_qty,
+        )
+        rec = reconcile_line_item(
+            item_name="Copper Wire",
+            unit=unit_label,
+            po_qty=100.0,
+            invoiced_qty=100.0,
+            received_qty=math_res["received_qty"],
+            damaged_qty=float(damaged),
+            po_unit_price=120.0,
+            invoiced_unit_price=120.0,
+        )
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "dry_run": True,
+            "transcript": clean_text,
+            "action": "DRY_RUN_CALIBRATION",
+            "reply_text": (
+                f"Copper Wire: {math_res['formula']} received, "
+                f"{rec.missing_qty:g} short, {rec.damaged_qty:g} damaged. "
+                f"Disputed ₹{rec.total_discrepancy_cost:,.0f}."
+            ),
+            "ui_command": "show_reconciliation_card",
+            "card_data": {
+                "item_name": "Copper Wire",
+                "billed_qty": 100.0,
+                "unit_price": 120.0,
+                "unit_label": unit_label,
+                "formula": math_res["formula"],
+                "received_qty": rec.received_qty,
+                "missing_qty": rec.missing_qty,
+                "damaged_qty": rec.damaged_qty,
+                "accepted_qty": rec.accepted_qty,
+                "disputed_value": rec.total_discrepancy_cost,
+                "discrepancy_cost": rec.total_discrepancy_cost,
+                "heard_transcript": clean_text,
+            },
+            "auto_rearm_mic": False,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
+    sess = get_or_create_copilot_session(session_id)
+    _append_history(sess, "user", clean_text)
+
+    # 1. Sub-5ms deterministic fast-path
+    fp = fast_path_voice_intent(clean_text)
+    if fp:
+        fp_intent = fp["intent"]
+        nlu_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        if fp_intent == "confirm" and sess.get("reconciled_preview"):
+            saved = _persist_active_preview(db, sess)
+            reply = "Saved! Damaged goods photo edukkava, illa WhatsApp anuppava?" if saved.get("saved") else "Nothing pending to confirm."
+            _append_history(sess, "assistant", reply)
+            total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "session_id": session_id,
+                "transcript": clean_text,
+                "action": "CONFIRM_ACTIVE",
+                "reply_text": reply,
+                "ui_command": "show_evidence_share_card" if saved.get("saved") else "none",
+                "card_data": saved,
+                "auto_rearm_mic": True,
+                "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
+            }
+        if fp_intent == "cancel":
+            sess["pending_draft"] = {}
+            sess["reconciled_preview"] = None
+            reply = "Cancelled. Ready for your next delivery."
+            _append_history(sess, "assistant", reply)
+            total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "session_id": session_id,
+                "transcript": clean_text,
+                "action": "CANCEL_RESET",
+                "reply_text": reply,
+                "ui_command": "none",
+                "card_data": {},
+                "auto_rearm_mic": True,
+                "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
+            }
+        ui_map = {
+            "take_photo": ("OPEN_EVIDENCE_CAMERA", "open_evidence_camera", "Opening camera for evidence photo."),
+            "scan_invoice": ("OPEN_INVOICE_SCAN", "open_invoice_scan", "Opening camera to scan paper invoice."),
+            "send_whatsapp": ("TRIGGER_WHATSAPP_SHARE", "trigger_whatsapp_share", "Opening WhatsApp to share discrepancy report."),
+        }
+        if fp_intent in ui_map:
+            act, uicmd, reply = ui_map[fp_intent]
+            _append_history(sess, "assistant", reply)
+            total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "session_id": session_id,
+                "transcript": clean_text,
+                "action": act,
+                "reply_text": reply,
+                "ui_command": uicmd,
+                "card_data": {},
+                "auto_rearm_mic": True,
+                "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
+            }
+
+    # 2. Load known suppliers snapshot for context-aware entity resolution
+    known_suppliers = [{"id": s.id, "name": s.name} for s in db.query(Supplier).all()]
+
+    t_nlu0 = time.perf_counter()
+    plan = None
+    path = "groq_orchestrator"
+    if is_groq_configured():
+        plan = await _call_groq_orchestrator(clean_text, sess, known_suppliers, ui_context=ui_context)
+    if not plan:
+        plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
+        path = "fast_deterministic"
+    nlu_ms = round((time.perf_counter() - t_nlu0) * 1000.0, 2)
+
+    action = (plan.get("action") or "COMPOUND_RECEIVE").strip().upper()
+    user_lang = plan.get("user_language") or "ta_en"
+
+    # 3. Deterministic execution of Action Plan
+    if action == "CONFIRM_ACTIVE":
+        if sess.get("reconciled_preview"):
+            saved = _persist_active_preview(db, sess)
+            reply = "Saved! Damaged goods photo edukkava, illa WhatsApp anuppava?"
+            _append_history(sess, "assistant", reply)
+            total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "session_id": session_id,
+                "transcript": clean_text,
+                "action": "CONFIRM_ACTIVE",
+                "reply_text": reply,
+                "ui_command": "show_evidence_share_card",
+                "card_data": saved,
+                "auto_rearm_mic": True,
+                "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+            }
+        action = "ASK_CLARIFICATION"
+
+    if action == "CANCEL_RESET":
+        sess["pending_draft"] = {}
+        sess["reconciled_preview"] = None
+        reply = "Cancelled. Sollunga, next delivery enna?"
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "action": "CANCEL_RESET",
+            "reply_text": reply,
+            "ui_command": "none",
+            "card_data": {},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
+    if action in ("OPEN_INVOICE_SCAN", "OPEN_EVIDENCE_CAMERA", "TRIGGER_WHATSAPP_SHARE"):
+        ui_cmd_map = {
+            "OPEN_INVOICE_SCAN": ("open_invoice_scan", "Opening camera to scan paper invoice."),
+            "OPEN_EVIDENCE_CAMERA": ("open_evidence_camera", "Opening camera for evidence photo."),
+            "TRIGGER_WHATSAPP_SHARE": ("trigger_whatsapp_share", "Opening WhatsApp to share discrepancy report."),
+        }
+        uicmd, default_reply = ui_cmd_map[action]
+        reply = plan.get("reply_text") or default_reply
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "action": action,
+            "reply_text": reply,
+            "ui_command": uicmd,
+            "card_data": {},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
+    if action == "ADD_SUPPLIER":
+        sup_name = (plan.get("supplier_name") or "").strip()
+        if not sup_name:
+            reply = "Supplier peru sollunga?"
+            _append_history(sess, "assistant", reply)
+            total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "session_id": session_id,
+                "transcript": clean_text,
+                "action": "ASK_CLARIFICATION",
+                "reply_text": reply,
+                "ui_command": "none",
+                "card_data": {},
+                "auto_rearm_mic": True,
+                "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+            }
+        existing = _resolve_supplier(db, sup_name, create_if_missing=False)
+        if existing and existing.name.lower() == sup_name.lower():
+            supp = existing
+            reply = f"{supp.name} already exists in suppliers."
+        else:
+            supp = Supplier(
+                id=str(uuid.uuid4()),
+                name=sup_name,
+                contact_phone=plan.get("supplier_phone"),
+                gstin=None,
+            )
+            db.add(supp)
+            db.commit()
+            db.refresh(supp)
+            reply = f"Added supplier {supp.name}."
+        sess["active_supplier_id"] = supp.id
+        sess["active_supplier_name"] = supp.name
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "action": "ADD_SUPPLIER",
+            "reply_text": reply,
+            "ui_command": "show_supplier_card",
+            "card_data": _get_supplier_summary_data(db, supp),
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
+    if action in ("QUERY_SUPPLIER_RISK", "LIST_OPEN_DISPUTES"):
+        supp = _resolve_supplier(db, plan.get("supplier_name") or sess.get("active_supplier_name"), create_if_missing=False)
+        if supp and action == "QUERY_SUPPLIER_RISK":
+            summary = _get_supplier_summary_data(db, supp)
+            reply = (
+                f"{summary['supplier_name']}-la {summary['total_deliveries']} deliveries, "
+                f"{summary['open_claims_count']} open claims, total ₹{summary['total_disputed_value']:,.0f} disputed."
+            )
+            _append_history(sess, "assistant", reply)
+            total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "session_id": session_id,
+                "transcript": clean_text,
+                "action": "QUERY_SUPPLIER_RISK",
+                "reply_text": reply,
+                "ui_command": "show_supplier_card",
+                "card_data": summary,
+                "auto_rearm_mic": True,
+                "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+            }
+        open_grns = db.query(GoodsReceivedNote).filter(GoodsReceivedNote.dispute_status == "OPEN").all()
+        total_open_val = round_currency(sum(g.total_discrepancy_value or 0.0 for g in open_grns))
+        reply = f"{len(open_grns)} open discrepancies totaling ₹{total_open_val:,.0f}."
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "action": "LIST_OPEN_DISPUTES",
+            "reply_text": reply,
+            "ui_command": "show_supplier_card",
+            "card_data": {"open_claims_count": len(open_grns), "total_disputed_value": total_open_val},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
+    # COMPOUND_RECEIVE / ASK_CLARIFICATION: Merge into pending_draft
+    draft = sess.get("pending_draft") or {}
+    draft_item = dict(draft.get("item") or {})
+    new_item = plan.get("item") if isinstance(plan.get("item"), dict) else {}
+
+    supp_name = plan.get("supplier_name") or draft.get("supplier_name") or sess.get("active_supplier_name")
+    inv_num = plan.get("invoice_number") or draft.get("invoice_number") or sess.get("active_invoice_number")
+
+    for k in ("name", "billed_qty", "unit_price", "container_count", "units_per_container", "direct_received_qty"):
+        val = new_item.get(k)
+        if val is not None and val != "" and val != 0:
+            draft_item[k] = val
+    for k in ("loose_units", "damaged_units"):
+        val = _safe_int(new_item.get(k), 0) or 0
+        if val > 0 or k not in draft_item:
+            draft_item[k] = val
+    if new_item.get("unit_label"):
+        draft_item["unit_label"] = str(new_item["unit_label"]).strip().lower()
+    elif "unit_label" not in draft_item:
+        draft_item["unit_label"] = "piece"
+
+    # Special multi-turn case: Turn 1 gave container_count=8, Turn 2 says "12 piece, 2 damaged" (LLM might put 12 in direct_received_qty or units_per_container)
+    c_cnt = _safe_int(draft_item.get("container_count"), 0) or 0
+    u_per = _safe_int(draft_item.get("units_per_container"), 0) or 0
+    direct_qty = _safe_float(draft_item.get("direct_received_qty"))
+    if c_cnt > 0 and u_per == 0 and direct_qty is not None and direct_qty > 0:
+        u_per = int(direct_qty)
+        draft_item["units_per_container"] = u_per
+        draft_item["direct_received_qty"] = None
+
+    sess["pending_draft"] = {
+        "supplier_name": supp_name,
+        "invoice_number": inv_num,
+        "item": draft_item,
+    }
+
+    # Clarification guard: container_count > 0 without units_per_container
+    if c_cnt > 0 and u_per <= 0:
+        reply = "How many pieces per box?" if user_lang == "en" else "Oru petti-la ethana piece?"
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "action": "ASK_CLARIFICATION",
+            "reply_text": reply,
+            "ui_command": "none",
+            "card_data": {"pending_draft": sess["pending_draft"], "missing_fields": ["units_per_container"]},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
+    # Check if we have a computable quantity
+    has_qty = (c_cnt > 0 and u_per > 0) or (direct_qty is not None and direct_qty > 0)
+    if not has_qty:
+        reply = plan.get("reply_text") or "Evlo quantity vandhirukku sollunga?"
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "action": "ASK_CLARIFICATION",
+            "reply_text": reply,
+            "ui_command": "none",
+            "card_data": {"pending_draft": sess["pending_draft"], "missing_fields": plan.get("missing_fields") or ["received_qty"]},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
+    # Deterministic Python Math!
+    loose = _safe_int(draft_item.get("loose_units"), 0) or 0
+    damaged = _safe_int(draft_item.get("damaged_units"), 0) or 0
+    math_res = compute_received_quantity(
+        container_count=c_cnt,
+        units_per_container=u_per,
+        loose_units=loose,
+        direct_received_qty=direct_qty,
+    )
+    received_qty = math_res["received_qty"]
+    billed_qty = _safe_float(draft_item.get("billed_qty"))
+    if billed_qty is None or billed_qty <= 0:
+        billed_qty = received_qty
+    unit_price = _safe_float(draft_item.get("unit_price")) or 0.0
+    item_name = draft_item.get("name") or "Goods"
+    unit_label = draft_item.get("unit_label") or "piece"
+
+    supp = _resolve_supplier(db, supp_name, create_if_missing=True) if supp_name else None
+    resolved_supp_name = supp.name if supp else (supp_name or "Walk-in Supplier")
+    if supp:
+        sess["active_supplier_id"] = supp.id
+        sess["active_supplier_name"] = supp.name
+
+    rec = reconcile_line_item(
+        item_name=item_name,
+        unit=unit_label,
+        po_qty=billed_qty,
+        invoiced_qty=billed_qty,
+        received_qty=received_qty,
+        damaged_qty=float(damaged),
+        po_unit_price=unit_price,
+        invoiced_unit_price=unit_price,
+    )
+
+    preview = {
+        "supplier_name": resolved_supp_name,
+        "invoice_number": inv_num,
+        "item_name": item_name,
+        "unit_label": unit_label,
+        "billed_qty": billed_qty,
+        "unit_price": unit_price,
+        "container_count": c_cnt,
+        "units_per_container": u_per,
+        "loose_units": loose,
+        "formula": math_res["formula"],
+        "received_qty": rec.received_qty,
+        "damaged_qty": rec.damaged_qty,
+        "missing_qty": rec.missing_qty,
+        "accepted_qty": rec.accepted_qty,
+        "accepted_value": rec.accepted_value,
+        "discrepancy_cost": rec.total_discrepancy_cost,
+        "discrepancy_type": rec.discrepancy_type.value,
+        "remarks": rec.remarks,
+        "heard_transcript": clean_text,
+    }
+    sess["reconciled_preview"] = preview
+
+    parts = [f"{resolved_supp_name}, {item_name}: {math_res['formula']} vandhirukku"]
+    if rec.missing_qty > 0:
+        parts.append(f"{rec.missing_qty:g} short")
+    if rec.damaged_qty > 0:
+        parts.append(f"{rec.damaged_qty:g} damaged")
+    summary_line = ", ".join(parts) + "."
+    if rec.total_discrepancy_cost > 0:
+        summary_line += f" Total ₹{rec.total_discrepancy_cost:,.0f} loss."
+    reply = f"{summary_line} Confirm pannava, illa photo edukkava?"
+
+    _append_history(sess, "assistant", reply)
+    total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+    return {
+        "session_id": session_id,
+        "transcript": clean_text,
+        "action": "COMPOUND_RECEIVE",
+        "reply_text": reply,
+        "ui_command": "show_reconciliation_card",
+        "card_data": preview,
+        "auto_rearm_mic": True,
+        "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+    }

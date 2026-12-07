@@ -206,3 +206,72 @@ def transcribe_audio_sarvam(
             latency_ms=latency_ms,
             error=f"Sarvam API error: {str(exc)[:200]}",
         )
+
+
+def get_asr_provider() -> str:
+    """Return configured primary ASR provider ('sarvam' default, or 'wispr')."""
+    provider = os.getenv("ASR_PROVIDER", "sarvam").strip().lower()
+    return provider if provider in ("sarvam", "wispr") else "sarvam"
+
+
+def transcribe_audio_with_provider(
+    audio_bytes: bytes,
+    filename: str = "utterance.wav",
+    content_type: str = "audio/wav",
+    keyterms: str = "",
+    language_code: Optional[str] = None,
+    timeout_seconds: Optional[float] = None,
+) -> ASRResult:
+    """Route audio to configured ASR provider with safe fallback to Sarvam."""
+    provider = get_asr_provider()
+    if provider == "wispr":
+        from backend.wispr_asr_service import is_wispr_configured, transcribe_audio_wispr
+
+        if is_wispr_configured():
+            wispr_res = transcribe_audio_wispr(
+                audio_bytes=audio_bytes,
+                filename=filename,
+                content_type=content_type,
+                keyterms=keyterms,
+                language_code=language_code,
+                timeout_seconds=timeout_seconds,
+            )
+            if not wispr_res.error:
+                return wispr_res
+            if is_sarvam_configured():
+                return transcribe_audio_sarvam(
+                    audio_bytes=audio_bytes,
+                    filename=filename,
+                    content_type=content_type,
+                    keyterms=keyterms,
+                    language_code=language_code,
+                    timeout_seconds=timeout_seconds,
+                )
+            return wispr_res
+
+        if is_sarvam_configured():
+            return transcribe_audio_sarvam(
+                audio_bytes=audio_bytes,
+                filename=filename,
+                content_type=content_type,
+                keyterms=keyterms,
+                language_code=language_code,
+                timeout_seconds=timeout_seconds,
+            )
+        return transcribe_audio_wispr(
+            audio_bytes=audio_bytes,
+            filename=filename,
+            content_type=content_type,
+            keyterms=keyterms,
+            language_code=language_code,
+            timeout_seconds=timeout_seconds,
+        )
+
+    return transcribe_audio_sarvam(
+        audio_bytes=audio_bytes,
+        filename=filename,
+        content_type=content_type,
+        keyterms=keyterms,
+        language_code=language_code,
+        timeout_seconds=timeout_seconds,
+    )

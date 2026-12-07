@@ -10,9 +10,16 @@ services:
     environment:
       - PORT=8000
       - DATABASE_URL=sqlite:////app/data/truth_checker.db
+      - ASR_PROVIDER=${ASR_PROVIDER:-sarvam}
       - SARVAM_API_KEY=${SARVAM_API_KEY:-}
       - SARVAM_LANGUAGE_CODE=${SARVAM_LANGUAGE_CODE:-unknown}
       - SARVAM_ASR_TIMEOUT=${SARVAM_ASR_TIMEOUT:-15.0}
+      - WISPR_API_KEY=${WISPR_API_KEY:-}
+      - WISPR_LANGUAGES=${WISPR_LANGUAGES:-ta,en}
+      - WISPR_ASR_TIMEOUT=${WISPR_ASR_TIMEOUT:-15.0}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_NLU_MODEL=${GROQ_NLU_MODEL:-qwen/qwen3.8-27b}
+      - GROQ_VISION_MODEL=${GROQ_VISION_MODEL:-qwen/qwen3.8-27b}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 30s

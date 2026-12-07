@@ -7,6 +7,8 @@ import pytest
 
 TEST_DB_PATH = Path(__file__).resolve().parents[1] / "test_suite.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH.as_posix()}"
+os.environ["DISABLE_DEMO_SEED"] = "1"
+os.environ.pop("GROQ_API_KEY", None)
 
 
 @pytest.fixture(scope="session", autouse=True)

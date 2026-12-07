@@ -200,15 +200,17 @@ def test_updated_onboarding_and_voice_ui_discoverability():
     assert "Your deliveries. Your voice. Verified." in index_html
     assert "Tap the microphone to control any page using voice" in index_html
 
-    # Revised 3-step onboarding content
-    assert "Your voice records the delivery." in index_html
-    assert "I received 45 boxes. Five are damaged." in index_html
-    assert "Your entire workspace responds to voice." in index_html
-    assert "Your phone can wake the microphone." in index_html
-    assert 'id="btn-onboard-configure-voice"' in index_html
+    # 15-Second Live Soundcheck onboarding content
+    assert 'id="onboarding-flow"' in index_html
+    assert "Catch shortages before the truck leaves." in index_html
+    assert 'id="onb-step-1"' in index_html
+    assert 'id="onb-step-2"' in index_html
+    assert 'id="onb-orb-btn"' in index_html
+    assert 'id="btn-onb-simulate"' in index_html
 
     # Version-aware onboarding & What's New banner
     assert 'const ONBOARDING_VERSION = "2";' in app_js
+    assert 'sdtc_onboarded_v2' in app_js
     assert 'id="whats-new-voice-card"' in index_html
     assert "New: Global Voice Control" in index_html
 

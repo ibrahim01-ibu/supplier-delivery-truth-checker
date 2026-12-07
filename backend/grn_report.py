@@ -1,4 +1,4 @@
-"""Goods Received Note (GRN) and Supplier Discrepancy Debit Note Report Generator.
+"""Goods Received Note (GRN) and Commercial Discrepancy Memo Report Generator.
 Generates printable, auditable, high-contrast HTML & JSON reports for warehouse accountability.
 """
 from datetime import datetime
@@ -16,7 +16,7 @@ def generate_grn_html(
         received_date = datetime.now().strftime("%d-%b-%Y %I:%M %p")
 
     status_badge_class = "badge-success" if summary.is_clean_delivery else "badge-danger"
-    status_text = "CLEAN DELIVERY - ACCEPTED" if summary.is_clean_delivery else "DISCREPANCY RECORDED - DEBIT NOTE APPLIED"
+    status_text = "CLEAN DELIVERY - ACCEPTED" if summary.is_clean_delivery else "DISCREPANCY RECORDED - COMMERCIAL DISCREPANCY MEMO"
 
     items_rows = []
     for idx, item in enumerate(summary.items, 1):
@@ -253,7 +253,7 @@ def generate_grn_html(
             </div>
         </div>
 
-        {"<div class='debit-note-alert'><h3>⚠️ Proposed Supplier Debit Note: ₹" + f"{summary.suggested_debit_note_amount:,.2f}" + "</h3><p>Discrepancy breakdown: invoice overbilling (₹" + f"{summary.total_invoice_overbilling_cost:,.2f}" + "), physical shortage vs PO (₹" + f"{summary.total_physical_shortage_cost:,.2f}" + "), and damaged goods rejected at dock (₹" + f"{summary.total_damage_cost:,.2f}" + ").</p></div>" if not summary.is_clean_delivery else ""}
+        {"<div class='debit-note-alert'><h3>⚠️ Commercial Discrepancy Memo: ₹" + f"{summary.suggested_debit_note_amount:,.2f}" + "</h3><p>Discrepancy breakdown: invoice overbilling (₹" + f"{summary.total_invoice_overbilling_cost:,.2f}" + "), physical shortage vs PO (₹" + f"{summary.total_physical_shortage_cost:,.2f}" + "), and damaged goods rejected at dock (₹" + f"{summary.total_damage_cost:,.2f}" + ").</p></div>" if not summary.is_clean_delivery else ""}
 
         <div class="table-scroll">
         <table>
@@ -303,7 +303,7 @@ def generate_grn_html(
                     <span>₹{summary.total_accepted_value:,.2f}</span>
                 </div>
                 <div class="calc-row" style="font-weight: 600; color: #b91c1c; border-top: 1px dashed #d1d5db; margin-top: 4px; padding-top: 4px;">
-                    <span>Proposed Debit Note Amount:</span>
+                    <span>Commercial Discrepancy Memo Amount:</span>
                     <span>₹{summary.suggested_debit_note_amount:,.2f}</span>
                 </div>
             </div>

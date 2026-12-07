@@ -532,3 +532,72 @@ def match_supplier_name(spoken_text: str, candidate_suppliers: List[str]) -> Opt
             best_match = name
 
     return best_match if best_overlap > 0 else None
+
+
+_FAST_PATH_CONFIRM = frozenset({
+    "confirm", "yes", "ok", "okay", "sari", "aama", "correct", "done", "save",
+    "yes confirm", "ok confirm", "ok save", "confirm pannu", "sari confirm",
+    "சரி", "ஆமா", "ஆமாம்",
+})
+_FAST_PATH_CANCEL = frozenset({
+    "cancel", "no", "illa", "vendam", "back", "undo",
+    "இல்ல", "இல்லை", "வேண்டாம்",
+})
+_FAST_PATH_NEXT = frozenset({
+    "next", "aduthathu", "skip", "அடுத்தது",
+})
+_FAST_PATH_ACTIONS = (
+    ("take_photo", ("take photo", "photo edu", "camera", "capture photo", "evidence photo", "போட்டோ எடு")),
+    ("scan_invoice", ("scan invoice", "bill scan", "invoice scan", "scan bill")),
+    ("send_whatsapp", ("send whatsapp", "whatsapp anuppu", "whatsapp share", "share whatsapp", "share")),
+)
+
+
+_FAST_PATH_NEGATIONS = frozenset({
+    "don't", "dont", "not", "never", "stop", "illa", "illai", "vendam",
+    "இல்ல", "இல்லை", "வேண்டாம்",
+})
+_FAST_PATH_QUESTIONS = frozenset({
+    "can", "could", "should", "would", "how", "what", "why", "when", "where",
+    "is", "are", "do", "does", "enna", "epdi", "eppadi",
+})
+_FAST_PATH_CONJUNCTIONS = frozenset({
+    "then", "and", "after", "apparam", "apram", "அப்புறம்",
+})
+
+
+def fast_path_voice_intent(transcript: str) -> Optional[Dict[str, Any]]:
+    """Sub-5ms deterministic fast-path matcher for high-frequency control & action intents.
+
+    Rejects questions, negated commands, multi-action phrases, and utterances with digits
+    so only unambiguous single-intent commands bypass the normal parser / LLM.
+    """
+    raw = (transcript or "").strip()
+    if not raw or "?" in raw:
+        return None
+    cleaned = re.sub(r"[.!?,।]+", " ", raw.lower())
+    cleaned = " ".join(cleaned.split())
+    if not cleaned or any(ch.isdigit() for ch in cleaned):
+        return None
+    words = cleaned.split()
+    if len(words) > 5:
+        return None
+
+    # Exact cancel commands are allowed, but other negations/questions/conjunctions must not fast-track
+    if cleaned in _FAST_PATH_CANCEL:
+        return {"intent": "cancel", "latency_path": "fast_deterministic", "confidence": 0.99}
+
+    word_set = set(words)
+    if word_set & _FAST_PATH_NEGATIONS or words[0] in _FAST_PATH_QUESTIONS or word_set & _FAST_PATH_CONJUNCTIONS:
+        return None
+
+    for action_intent, phrases in _FAST_PATH_ACTIONS:
+        if cleaned in phrases:
+            return {"intent": action_intent, "latency_path": "fast_deterministic", "confidence": 0.99}
+
+    if cleaned in _FAST_PATH_CONFIRM:
+        return {"intent": "confirm", "latency_path": "fast_deterministic", "confidence": 0.99}
+    if cleaned in _FAST_PATH_NEXT:
+        return {"intent": "next", "latency_path": "fast_deterministic", "confidence": 0.99}
+
+    return None

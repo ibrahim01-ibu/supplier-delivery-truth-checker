@@ -244,6 +244,13 @@ async function executeGlobalCommandResponse(data) {
   if (transcript) {
     liveTranscriptEl.textContent = `"${transcript}"`;
   }
+  updateLatencyPill(data?.timing_ms);
+  if (cmd.ui_action) {
+    handleVoiceUiAction(cmd.ui_action);
+    showGlobalVoiceBanner("Voice Action", cmd.response_text || "Action triggered");
+    speakFeedbackOnce(cmd.response_text || "Done");
+    return;
+  }
   _diagLog("global_command_executed", {
     semanticIntent: cmd.semantic_intent || intent,
     confidence: cmd.confidence ?? null,
@@ -543,6 +550,7 @@ const SHAKE_REQUIRED_PEAKS = 2;
 let shakeEnabled = false;
 let shakeMotionAttached = false;
 let lastShakeTriggeredAt = 0;
+let _copilotShakeDebounceUntil = 0;
 let shakePeakTimestamps = [];
 
 function _updateShakeUI(statusText = null) {
@@ -563,6 +571,7 @@ function _handleDeviceMotion(event) {
   if (!shakeEnabled) return;
   if (typeof document !== "undefined" && document.hidden) return;
   if (isRecognitionActive || isRecordingUtterance || isSystemSpeaking) return;
+  if (_copilotRecording) return;
 
   const acc = event.acceleration && event.acceleration.x != null
     ? event.acceleration
@@ -580,22 +589,32 @@ function _handleDeviceMotion(event) {
   if (effectiveMag < SHAKE_THRESHOLD) return;
 
   const now = Date.now();
+  if (now < _copilotShakeDebounceUntil) return;
   shakePeakTimestamps = shakePeakTimestamps.filter((ts) => now - ts <= SHAKE_WINDOW_MS);
   shakePeakTimestamps.push(now);
 
   if (shakePeakTimestamps.length >= SHAKE_REQUIRED_PEAKS) {
     if (now - lastShakeTriggeredAt < SHAKE_COOLDOWN_MS) return;
     lastShakeTriggeredAt = now;
+    _copilotShakeDebounceUntil = now + 1500;
     shakePeakTimestamps = [];
     showGlobalVoiceBanner("Shake detected", "Listening activated by shake gesture.");
-    activateGlobalListening();
+    const onbFlow = document.getElementById("onboarding-flow");
+    const onbStep2 = document.getElementById("onb-step-2");
+    if (onbFlow && !onbFlow.classList.contains("hidden") && onbStep2 && !onbStep2.classList.contains("hidden")) {
+      startOnbOrbRecording();
+    } else if (currentPageName === "home") {
+      startCopilotOrbRecording();
+    } else {
+      activateGlobalListening();
+    }
   }
 }
 
 async function enableShakeActivation() {
   if (typeof window === "undefined" || !("DeviceMotionEvent" in window)) {
     shakeEnabled = false;
-    localStorage.setItem(SHAKE_STORAGE_KEY, "0");
+    localStorage.setItem(SHAKE_STORAGE_KEY, "false");
     _updateShakeUI("Unsupported motion sensor");
     showGlobalVoiceBanner("Unsupported motion sensor", "DeviceMotion is not supported on this device/browser. Use the microphone button.");
     return false;
@@ -606,7 +625,7 @@ async function enableShakeActivation() {
       const perm = await window.DeviceMotionEvent.requestPermission();
       if (perm !== "granted") {
         shakeEnabled = false;
-        localStorage.setItem(SHAKE_STORAGE_KEY, "0");
+        localStorage.setItem(SHAKE_STORAGE_KEY, "false");
         _updateShakeUI("Permission denied");
         showGlobalVoiceBanner("Permission denied", "Motion sensor permission was denied. Use the microphone button.");
         return false;
@@ -614,7 +633,7 @@ async function enableShakeActivation() {
       _updateShakeUI("Granted");
     } catch (err) {
       shakeEnabled = false;
-      localStorage.setItem(SHAKE_STORAGE_KEY, "0");
+      localStorage.setItem(SHAKE_STORAGE_KEY, "false");
       _updateShakeUI("Permission denied");
       showGlobalVoiceBanner("Permission denied", "Could not obtain motion sensor permission.");
       return false;
@@ -624,7 +643,7 @@ async function enableShakeActivation() {
   }
 
   shakeEnabled = true;
-  localStorage.setItem(SHAKE_STORAGE_KEY, "1");
+  localStorage.setItem(SHAKE_STORAGE_KEY, "true");
   if (!shakeMotionAttached) {
     window.addEventListener("devicemotion", _handleDeviceMotion);
     shakeMotionAttached = true;
@@ -637,7 +656,7 @@ async function enableShakeActivation() {
 function disableShakeActivation() {
   shakeEnabled = false;
   shakePeakTimestamps = [];
-  localStorage.setItem(SHAKE_STORAGE_KEY, "0");
+  localStorage.setItem(SHAKE_STORAGE_KEY, "false");
   if (shakeMotionAttached) {
     window.removeEventListener("devicemotion", _handleDeviceMotion);
     shakeMotionAttached = false;
@@ -652,7 +671,8 @@ function initShakeController() {
     _updateShakeUI("Unsupported motion sensor");
     return;
   }
-  const saved = localStorage.getItem(SHAKE_STORAGE_KEY) === "1";
+  const rawSaved = localStorage.getItem(SHAKE_STORAGE_KEY);
+  const saved = rawSaved !== "false" && rawSaved !== "0";
   const needsExplicitPerm = typeof window.DeviceMotionEvent.requestPermission === "function";
   if (saved && !needsExplicitPerm) {
     shakeEnabled = true;
@@ -661,6 +681,15 @@ function initShakeController() {
       shakeMotionAttached = true;
     }
     _updateShakeUI("Available (browser)");
+  } else if (saved && needsExplicitPerm) {
+    // iOS Safari requires user gesture before DeviceMotionEvent.requestPermission()
+    shakeEnabled = false;
+    _updateShakeUI("Tap to grant motion");
+    document.addEventListener("click", () => {
+      if (localStorage.getItem(SHAKE_STORAGE_KEY) !== "false" && !shakeEnabled) {
+        enableShakeActivation().catch(() => {});
+      }
+    }, { once: true });
   } else {
     shakeEnabled = false;
     _updateShakeUI(needsExplicitPerm ? "Prompt on enable" : "Available (browser)");
@@ -678,8 +707,28 @@ window.__shakeController = {
 // ----------------- Theme, Onboarding & Navigation -----------------
 
 const THEME_STORAGE_KEY = "sdtc_theme";
-const ONBOARDING_STORAGE_KEY = "sdtc_onboarded";
-let currentOnboardingSlide = 0;
+const ONBOARDING_STORAGE_KEY = "sdtc_onboarded_v2";
+const ONBOARDING_VERSION = "2";
+let _onbAutoEnterTimer = null;
+let _onbSelectedLang = localStorage.getItem("sdtc_language") || "ta-IN";
+
+const _ONB_SAMPLE_PHRASES = {
+  "ta-IN": {
+    quote: "“8 petti vandhirukku, 12 piece each, 2 damaged”",
+    simulate: "8 petti vandhirukku, 12 piece each, 2 damaged",
+    cue: "Ready! Shake your phone or tap the mic and say 8 petti vandhirukku, 12 piece each, 2 damaged.",
+  },
+  "hi-IN": {
+    quote: "“8 peti aaya, har peti mein 12 piece, 2 damaged”",
+    simulate: "8 peti aaya, har peti mein 12 piece, 2 damaged",
+    cue: "Ready! Shake your phone or tap the mic and say 8 peti aaya, har peti mein 12 piece, 2 damaged.",
+  },
+  "en-IN": {
+    quote: "“8 boxes arrived, 12 pieces each, 2 damaged”",
+    simulate: "8 boxes arrived, 12 pieces each, 2 damaged",
+    cue: "Ready! Shake your phone or tap the mic and say 8 boxes arrived, 12 pieces each, 2 damaged.",
+  },
+};
 
 function applyTheme(themePref) {
   const pref = themePref || localStorage.getItem(THEME_STORAGE_KEY) || "system";
@@ -694,45 +743,58 @@ function applyTheme(themePref) {
   });
 }
 
-function showWelcomeScreen() {
-  document.getElementById("page-welcome")?.classList.remove("hidden");
-  document.getElementById("page-onboarding")?.classList.add("hidden");
+function showSoundcheckOnboarding(step = 1) {
+  if (_onbAutoEnterTimer) {
+    clearTimeout(_onbAutoEnterTimer);
+    _onbAutoEnterTimer = null;
+  }
+  stopOnbOrbRecording();
+  const statusEl = document.getElementById("onb-orb-status");
+  if (statusEl) statusEl.textContent = "Tap orb or shake phone to test";
+  document.getElementById("onboarding-flow")?.classList.remove("hidden");
   document.getElementById("app-shell")?.classList.add("hidden");
+  document.getElementById("onb-result-card")?.classList.add("hidden");
+  document.getElementById("onb-mic-hint")?.classList.add("hidden");
+  _setOnboardingStep(step);
 }
 
-function showOnboardingScreen(startSlide = 0) {
-  currentOnboardingSlide = startSlide;
-  document.getElementById("page-welcome")?.classList.add("hidden");
-  document.getElementById("page-onboarding")?.classList.remove("hidden");
-  document.getElementById("app-shell")?.classList.add("hidden");
-  _renderOnboardingSlide();
-}
-
-function _renderOnboardingSlide() {
-  const slides = document.querySelectorAll(".onboarding-slide");
-  const dots = document.querySelectorAll(".onboarding-dot");
-  const btnBack = document.getElementById("btn-onboard-back");
-  const btnNext = document.getElementById("btn-onboard-next");
-
-  slides.forEach((s, i) => s.classList.toggle("active", i === currentOnboardingSlide));
-  dots.forEach((d, i) => d.classList.toggle("active", i === currentOnboardingSlide));
-  if (btnBack) btnBack.disabled = currentOnboardingSlide === 0;
-  if (btnNext) {
-    btnNext.textContent = currentOnboardingSlide >= slides.length - 1
-      ? "Continue to Demo Workspace"
-      : "Continue";
+function _setOnboardingStep(step) {
+  const s1 = document.getElementById("onb-step-1");
+  const s2 = document.getElementById("onb-step-2");
+  const d1 = document.getElementById("onb-dot-1");
+  const d2 = document.getElementById("onb-dot-2");
+  if (step === 2) {
+    s1?.classList.add("hidden");
+    s2?.classList.remove("hidden");
+    d1?.classList.remove("is-active");
+    d2?.classList.add("is-active");
+  } else {
+    s1?.classList.remove("hidden");
+    s2?.classList.add("hidden");
+    d1?.classList.add("is-active");
+    d2?.classList.remove("is-active");
   }
 }
 
-const ONBOARDING_VERSION = "2";
-
-function enterWorkspace(initialPage = "home", hideWhatsNew = true) {
-  if (hideWhatsNew) {
-    localStorage.setItem(ONBOARDING_STORAGE_KEY, ONBOARDING_VERSION);
+function enterWorkspace(initialPage = "home", markOnboarded = true) {
+  if (_onbAutoEnterTimer) {
+    clearTimeout(_onbAutoEnterTimer);
+    _onbAutoEnterTimer = null;
+  }
+  if ("speechSynthesis" in window) {
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+  }
+  stopOnbOrbRecording();
+  stopAmplitudeMeter(document.getElementById("onb-orb-ring"));
+  if (_onbStream) {
+    _onbStream.getTracks().forEach((t) => t.stop());
+    _onbStream = null;
+  }
+  if (markOnboarded) {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, "true");
     document.getElementById("whats-new-voice-card")?.classList.add("hidden");
   }
-  document.getElementById("page-welcome")?.classList.add("hidden");
-  document.getElementById("page-onboarding")?.classList.add("hidden");
+  document.getElementById("onboarding-flow")?.classList.add("hidden");
   document.getElementById("app-shell")?.classList.remove("hidden");
   navigateTo(initialPage);
 }
@@ -822,51 +884,70 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Version-aware onboarding route
-  const onboardVersion = localStorage.getItem(ONBOARDING_STORAGE_KEY);
-  if (onboardVersion === ONBOARDING_VERSION) {
+  const onboardedV2 = localStorage.getItem(ONBOARDING_STORAGE_KEY) === "true";
+  if (onboardedV2) {
     enterWorkspace("home", true);
-  } else if (onboardVersion === "1") {
-    enterWorkspace("home", false);
-    document.getElementById("whats-new-voice-card")?.classList.remove("hidden");
   } else {
-    showWelcomeScreen();
+    showSoundcheckOnboarding(1);
   }
 
   document.getElementById("btn-whats-new-settings")?.addEventListener("click", () => {
-    localStorage.setItem(ONBOARDING_STORAGE_KEY, ONBOARDING_VERSION);
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, "true");
     document.getElementById("whats-new-voice-card")?.classList.add("hidden");
     navigateTo("settings");
     document.getElementById("settings-voice-controls")?.scrollIntoView({ behavior: "smooth" });
   });
   document.getElementById("btn-whats-new-dismiss")?.addEventListener("click", () => {
-    localStorage.setItem(ONBOARDING_STORAGE_KEY, ONBOARDING_VERSION);
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, "true");
     document.getElementById("whats-new-voice-card")?.classList.add("hidden");
   });
-  document.getElementById("btn-onboard-configure-voice")?.addEventListener("click", () => {
-    enterWorkspace("settings", true);
-    document.getElementById("settings-voice-controls")?.scrollIntoView({ behavior: "smooth" });
+
+  // 15-Second Live Soundcheck Onboarding Controls
+  document.querySelectorAll(".onb-lang-card").forEach((card) => {
+    card.addEventListener("click", async () => {
+      const lang = card.getAttribute("data-onb-lang") || "ta-IN";
+      _onbSelectedLang = lang;
+      localStorage.setItem("sdtc_language", lang);
+      currentLanguage = lang === "hi-IN" ? "ta-IN" : lang;
+      const langSel = document.getElementById("setting-language");
+      if (langSel && Array.from(langSel.options).some((o) => o.value === lang)) {
+        langSel.value = lang;
+      }
+      document.querySelectorAll(".onb-lang-card").forEach((c) => c.classList.toggle("is-selected", c === card));
+      const cfg = _ONB_SAMPLE_PHRASES[lang] || _ONB_SAMPLE_PHRASES["ta-IN"];
+      const quoteEl = document.getElementById("onb-prompt-quote");
+      if (quoteEl) quoteEl.textContent = cfg.quote;
+
+      // Single-gesture hardware unlock: AudioContext + Neural Audio + Mic probe
+      playEarcon("open");
+      unlockNeuralAudio();
+      speakCopilotReply(cfg.cue, lang);
+      _setOnboardingStep(2);
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        try {
+          const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+          probe.getTracks().forEach((t) => t.stop());
+          document.getElementById("onb-mic-hint")?.classList.add("hidden");
+        } catch (err) {
+          document.getElementById("onb-mic-hint")?.classList.remove("hidden");
+        }
+      } else {
+        document.getElementById("onb-mic-hint")?.classList.remove("hidden");
+      }
+    });
   });
 
-  // Welcome & Onboarding controls
-  document.getElementById("btn-welcome-start")?.addEventListener("click", () => showOnboardingScreen(0));
-  document.getElementById("btn-welcome-how")?.addEventListener("click", () => showOnboardingScreen(0));
-  document.getElementById("btn-onboard-back")?.addEventListener("click", () => {
-    if (currentOnboardingSlide > 0) {
-      currentOnboardingSlide -= 1;
-      _renderOnboardingSlide();
-    }
+  document.getElementById("btn-onb-skip")?.addEventListener("click", () => enterWorkspace("home", true));
+  document.getElementById("btn-onb-enter")?.addEventListener("click", () => enterWorkspace("home", true));
+  document.getElementById("onb-orb-btn")?.addEventListener("click", () => {
+    if (_onbRecording) stopOnbOrbRecording();
+    else startOnbOrbRecording();
   });
-  document.getElementById("btn-onboard-next")?.addEventListener("click", () => {
-    const slides = document.querySelectorAll(".onboarding-slide");
-    if (currentOnboardingSlide < slides.length - 1) {
-      currentOnboardingSlide += 1;
-      _renderOnboardingSlide();
-    } else {
-      enterWorkspace("home");
-    }
+  document.getElementById("btn-onb-simulate")?.addEventListener("click", () => {
+    const cfg = _ONB_SAMPLE_PHRASES[_onbSelectedLang] || _ONB_SAMPLE_PHRASES["ta-IN"];
+    runSoundcheckDryRun(cfg.simulate);
   });
-  document.getElementById("btn-onboard-skip")?.addEventListener("click", () => enterWorkspace("home"));
-  document.getElementById("btn-replay-onboarding")?.addEventListener("click", () => showOnboardingScreen(0));
+  document.getElementById("btn-replay-onboarding")?.addEventListener("click", () => showSoundcheckOnboarding(1));
 
   // Navigation listeners
   document.querySelectorAll("[data-nav]").forEach((btn) => {
@@ -1078,7 +1159,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const res = await fetch("/api/invoices", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ invoice_number: invNumber, po_number: poNumber, supplier_name: supplierName, items: items })
+          body: JSON.stringify({ invoice_number: invNumber, po_number: poNumber || null, supplier_name: supplierName, items: items })
         });
         if (!res.ok) {
           const err = await res.json();
@@ -1090,7 +1171,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         modalInvoice.classList.add("hidden");
         formCreateInvoice.reset();
-        alert(`Supplier Invoice ${invNumber} linked to ${poNumber} saved successfully!`);
+        alert(`Supplier Invoice ${invNumber}${poNumber ? ` linked to ${poNumber}` : ""} saved successfully!`);
       } catch (err) {
         alert("Failed to create supplier invoice");
       }
@@ -1139,6 +1220,82 @@ async function initAsrStatus() {
 // ----------------- Speech Synthesis (System Voice) -----------------
 
 let ttsResumeTimer = null;
+let handsFreeVoiceLoop = localStorage.getItem("sdtc_handsfree_loop") !== "false";
+let _handsFreeAutoStopTimer = null;
+let _earconCtx = null;
+
+function playEarcon(type = "open") {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!_earconCtx || _earconCtx.state === "closed") _earconCtx = new AudioCtx();
+    if (_earconCtx.state === "suspended") _earconCtx.resume().catch(() => {});
+    const now = _earconCtx.currentTime;
+    const osc = _earconCtx.createOscillator();
+    const gain = _earconCtx.createGain();
+    osc.type = "sine";
+    if (type === "open") {
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.linearRampToValueAtTime(780, now + 0.06);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+      osc.connect(gain);
+      gain.connect(_earconCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.07);
+    } else {
+      osc.frequency.setValueAtTime(660, now);
+      gain.gain.setValueAtTime(0.07, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+      osc.connect(gain);
+      gain.connect(_earconCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.055);
+    }
+  } catch (e) {}
+}
+
+function updateLatencyPill(timingMs) {
+  const pill = document.getElementById("voice-latency-pill");
+  if (!pill || !timingMs) return;
+  const ms = Math.round(Number(timingMs.total_ms ?? timingMs.nlu_ms ?? 0));
+  const tag = timingMs.path === "fast_deterministic" ? "fast" : "NLU";
+  pill.textContent = `⚡ ${ms}ms (${tag})`;
+  pill.classList.remove("hidden");
+}
+
+function handleVoiceUiAction(action) {
+  if (!action) return;
+  if (action === "take_photo") {
+    const btn = document.getElementById("btn-capture-evidence");
+    if (btn) {
+      btn.scrollIntoView({ behavior: "smooth", block: "center" });
+      btn.classList.add("voice-action-highlight");
+      btn.focus();
+      setTimeout(() => btn.classList.remove("voice-action-highlight"), 2500);
+      showGlobalVoiceBanner("Evidence Photo", "Tap Capture Evidence Photo (camera requires tap on mobile).");
+    }
+  } else if (action === "scan_invoice") {
+    document.getElementById("modal-invoice")?.classList.remove("hidden");
+    const scanBtn = document.getElementById("btn-scan-invoice");
+    if (scanBtn) {
+      scanBtn.classList.add("voice-action-highlight");
+      scanBtn.focus();
+      setTimeout(() => scanBtn.classList.remove("voice-action-highlight"), 2500);
+    }
+  } else if (action === "send_whatsapp") {
+    const shareBtn = document.getElementById("btn-share-evidence-whatsapp");
+    const waTextBtn = document.getElementById("btn-whatsapp-text-fallback");
+    const targetBtn = (shareBtn && !shareBtn.disabled) ? shareBtn : waTextBtn;
+    if (targetBtn) {
+      targetBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+      targetBtn.classList.add("voice-action-highlight");
+      targetBtn.focus();
+      setTimeout(() => targetBtn.classList.remove("voice-action-highlight"), 2500);
+      if (targetBtn === waTextBtn) targetBtn.click();
+    }
+  }
+}
 
 function _resumeMicAfterTts() {
   if (!isSystemSpeaking) return;
@@ -1168,6 +1325,14 @@ function _resumeMicAfterTts() {
   if (activeAsrEngine === "sarvam") {
     if (mediaStream) {
       setVoiceState("listening", "Listening");
+    } else if (handsFreeVoiceLoop && currentPageName === "receive" && !receivingCompleted) {
+      startSarvamAudioPipeline();
+      if (_handsFreeAutoStopTimer) clearTimeout(_handsFreeAutoStopTimer);
+      _handsFreeAutoStopTimer = setTimeout(() => {
+        if (isRecognitionActive && !isRecordingUtterance && !isSystemSpeaking) {
+          stopSarvamAudioPipeline("ready", "Ready");
+        }
+      }, 6000);
     } else {
       setVoiceState("ready", "Ready");
     }
@@ -1280,6 +1445,7 @@ async function startSarvamAudioPipeline() {
     });
 
     isRecognitionActive = true;
+    playEarcon("open");
     micBtn.classList.add("active");
     if (!isSystemSpeaking) {
       setVoiceState("listening", "Listening");
@@ -1379,6 +1545,21 @@ function _encodeMonoWav16k(floatSamples, sampleRate) {
       const i1 = Math.min(floatSamples.length - 1, i0 + 1);
       const frac = idx - i0;
       samples[i] = floatSamples[i0] * (1 - frac) + floatSamples[i1] * frac;
+    }
+  }
+
+  // Trim leading & trailing silence (< 0.002) with 80ms padding, but skip if < 0.35s remains
+  const padSamples = Math.round(targetRate * 0.08);
+  const minKeepSamples = Math.round(targetRate * 0.35);
+  let startIdx = 0;
+  let endIdx = samples.length - 1;
+  while (startIdx < samples.length && Math.abs(samples[startIdx]) < 0.002) startIdx++;
+  while (endIdx > startIdx && Math.abs(samples[endIdx]) < 0.002) endIdx--;
+  if (startIdx < endIdx) {
+    startIdx = Math.max(0, startIdx - padSamples);
+    endIdx = Math.min(samples.length - 1, endIdx + padSamples);
+    if ((endIdx - startIdx + 1) >= minKeepSamples) {
+      samples = samples.subarray(startIdx, endIdx + 1);
     }
   }
 
@@ -1531,6 +1712,11 @@ function _finishUtteranceRecording() {
 
 function stopSarvamAudioPipeline(nextState = "ready", nextLabel = "Voice paused") {
   isRecognitionActive = false;
+  if (_handsFreeAutoStopTimer) {
+    clearTimeout(_handsFreeAutoStopTimer);
+    _handsFreeAutoStopTimer = null;
+  }
+  playEarcon("blip");
   micBtn.classList.remove("active");
   if (vadTimerId) {
     clearInterval(vadTimerId);
@@ -1581,7 +1767,7 @@ async function uploadAudioWithRetry(blob, sequenceId, retriesLeft) {
   if ((!currentSessionId || isSessionCompleted) && activeFormWorkflowId) {
     setVoiceState("processing", "Form Voice");
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 18000);
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
     try {
       const formData = new FormData();
       formData.append("audio", blob, "utterance.wav");
@@ -1617,7 +1803,7 @@ async function uploadAudioWithRetry(blob, sequenceId, retriesLeft) {
   if ((!currentSessionId || isSessionCompleted) && globalCommandModeActive) {
     setVoiceState("processing", "Command");
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 18000);
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
     try {
       const formData = new FormData();
       formData.append("audio", blob, "utterance.wav");
@@ -1632,6 +1818,9 @@ async function uploadAudioWithRetry(blob, sequenceId, retriesLeft) {
       clearTimeout(timeoutId);
       if (res.ok) {
         const data = await res.json();
+        if (data?.empty_asr || data?.command?.intent === "empty") {
+          showGlobalVoiceBanner("No speech detected", "No speech detected — check mic/Bluetooth or tap to retry.");
+        }
         await executeGlobalCommandResponse(data);
         if (isRecognitionActive && !isSystemSpeaking) {
           setVoiceState("listening", "Listening");
@@ -1645,7 +1834,10 @@ async function uploadAudioWithRetry(blob, sequenceId, retriesLeft) {
     } catch (err) {
       clearTimeout(timeoutId);
       setGlobalMicState("error", "Error");
-      showGlobalVoiceBanner("Error", "Could not process voice command.");
+      showGlobalVoiceBanner("Network timeout", "Voice command timed out — tap Retry or use dictation input.");
+      showVoiceRetryBanner("Voice command timed out over network.", () => {
+        document.getElementById("fallback-text-input")?.focus();
+      });
       return;
     }
     return;
@@ -1660,7 +1852,7 @@ async function uploadAudioWithRetry(blob, sequenceId, retriesLeft) {
     setVoiceState("processing", attempt === 0 ? "Uploading" : "Retrying");
     const controller = new AbortController();
     activeUploadController = controller;
-    const timeoutId = setTimeout(() => controller.abort(), 18000);
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
 
     try {
       const formData = new FormData();
@@ -1702,9 +1894,10 @@ async function uploadAudioWithRetry(blob, sequenceId, retriesLeft) {
         });
         if (isSessionCompleted) return;
 
-        // Empty ASR transcript must NOT trigger interruptive TTS; quietly resume listening
+        // Empty ASR transcript: show clear visible banner instead of silent failure
         if ((data.empty_asr || data.transcript === "") && data.state !== "COMPLETED") {
-          liveTranscriptEl.textContent = "Listening...";
+          liveTranscriptEl.textContent = "No speech detected — tap mic to retry";
+          showGlobalVoiceBanner("No speech detected", "No speech detected — check mic/Bluetooth or tap to retry.");
           if (isRecognitionActive && !isSystemSpeaking) {
             setVoiceState("listening", "Listening");
           }
@@ -1714,7 +1907,7 @@ async function uploadAudioWithRetry(blob, sequenceId, retriesLeft) {
         if (data.transcript) {
           liveTranscriptEl.textContent = `"${data.transcript}"`;
         }
-        setVoiceState("processing", "Understanding");
+        setVoiceState("processing", "Understanding Tamil/English speech...");
         processStateUpdate(data);
         return;
       }
@@ -1735,6 +1928,9 @@ async function uploadAudioWithRetry(blob, sequenceId, retriesLeft) {
       if (isSessionCompleted || err?.name === "AbortError" && isSessionCompleted) return;
       console.warn(`Audio upload attempt ${attempt + 1} failed:`, err);
       if (attempt === retriesLeft) {
+        showVoiceRetryBanner("Voice upload timed out over 4G/Wi-Fi.", () => {
+          sendBlobToSarvam(blob, sequenceId, 0);
+        });
         _switchToWebSpeechFallback("Network timeout during Sarvam transcription.");
         return;
       }
@@ -1772,6 +1968,7 @@ function initSpeechRecognition() {
 
   speechRecognition.onstart = () => {
     isRecognitionActive = true;
+    playEarcon("open");
     micBtn.classList.add("active");
     if (!isSystemSpeaking) {
       setVoiceState("listening", "Listening");
@@ -1862,6 +2059,8 @@ function toggleSpeechRecognition() {
 
 async function startReceivingSession() {
   isSessionCompleted = false;
+  currentGRNId = null;
+  _resetEvidenceState();
   audioUploadQueue.length = 0;
   currentLanguage = langSelectEl.value;
   try {
@@ -1893,7 +2092,7 @@ async function startReceivingSession() {
 
 async function handleSpokenInput(transcript, engineOverride = null) {
   if ((!currentSessionId || isSessionCompleted) && activeFormWorkflowId) {
-    setVoiceState("processing", "Understanding");
+    setVoiceState("processing", "Understanding Tamil/English speech...");
     sequenceCounter += 1;
     const seqId = `wf_txt_${sequenceCounter}`;
     try {
@@ -1921,7 +2120,7 @@ async function handleSpokenInput(transcript, engineOverride = null) {
   }
 
   if (!currentSessionId || isSessionCompleted) {
-    setVoiceState("processing", "Understanding");
+    setVoiceState("processing", "Understanding Tamil/English speech...");
     try {
       const res = await fetch("/api/voice/command", {
         method: "POST",
@@ -1935,6 +2134,9 @@ async function handleSpokenInput(transcript, engineOverride = null) {
       });
       if (res.ok) {
         const data = await res.json();
+        if (data?.empty_asr || data?.command?.intent === "empty") {
+          showGlobalVoiceBanner("No speech detected", "No speech detected — check mic/Bluetooth or tap to retry.");
+        }
         await executeGlobalCommandResponse(data);
       }
     } catch (err) {
@@ -1948,6 +2150,8 @@ async function handleSpokenInput(transcript, engineOverride = null) {
   }
 
   setVoiceState("processing", "Understanding");
+  const zlmHeard = document.getElementById("zlm-heard");
+  if (zlmHeard && transcript) zlmHeard.textContent = `"${transcript}"`;
   sequenceCounter += 1;
   const seqId = `txt_${sequenceCounter}`;
   try {
@@ -1972,6 +2176,15 @@ async function handleSpokenInput(transcript, engineOverride = null) {
 
 function processStateUpdate(data) {
   if (isSessionCompleted) return;
+  updateLatencyPill(data?.timing_ms);
+  if (data?.ui_action) {
+    handleVoiceUiAction(data.ui_action);
+    updatePrompt(data.prompt || "Action ready", "Voice Action");
+    return;
+  }
+  if (data?.latency_path === "fast_deterministic") {
+    playEarcon("blip");
+  }
 
   updatePrompt(data.prompt, `System (${data.state})`);
   stepIndicatorEl.textContent = `${data.state}`;
@@ -1987,6 +2200,18 @@ function processStateUpdate(data) {
   };
   const mapped = stateMap[data.state] || ["listening", "Listening"];
   setVoiceState(mapped[0], mapped[1]);
+
+  if (data.transcript) {
+    const zlmHeard = document.getElementById("zlm-heard");
+    if (zlmHeard) zlmHeard.textContent = `"${data.transcript}"`;
+  }
+  if (data.unit_math) {
+    const zlmExt = document.getElementById("zlm-extracted");
+    if (zlmExt) {
+      const m = data.unit_math;
+      zlmExt.textContent = `${m.container_count || 0} × ${m.units_per_container || 0} + ${m.loose_units || 0} loose | ${m.damaged_units || 0} damaged`;
+    }
+  }
 
   if (data.session) {
     renderSessionState(data.session);
@@ -2071,6 +2296,13 @@ function renderReconciliation(summary) {
     if (reconciliationBadgeEl) reconciliationBadgeEl.textContent = "Clean";
     debitReasonEl.textContent = "Clean delivery with no supplier deductions";
   }
+
+  const zlmRec = document.getElementById("zlm-reconcile");
+  if (zlmRec) {
+    const billedVal = (summary.total_accepted_value || 0) + (summary.total_damage_cost || 0) + (summary.total_shortage_cost || 0);
+    const disputedVal = summary.suggested_debit_note_amount || 0;
+    zlmRec.textContent = `Billed: ₹${billedVal.toLocaleString("en-IN", { minimumFractionDigits: 2 })} | Shortage: ₹${(summary.total_shortage_cost || 0).toFixed(2)} | Damaged: ₹${(summary.total_damage_cost || 0).toFixed(2)} | Disputed Value: ₹${disputedVal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
+  }
 }
 
 // ----------------- Reports & PO Creation -----------------
@@ -2086,7 +2318,7 @@ function openCurrentGRNReport() {
 async function loadGRNHistory() {
   const dashRecentEl = document.getElementById("dash-recent-grns");
   try {
-    const res = await fetch("/api/grns");
+    const res = await fetch("/api/grns", { cache: "no-store" });
     const grns = await res.json();
     if (dashRecentEl) {
       if (grns.length === 0) {
@@ -2103,7 +2335,7 @@ async function loadGRNHistory() {
           const isClean = g.total_discrepancy_value === 0;
           const badge = isClean
             ? `<span class="status-badge badge-clean">CLEAN</span>`
-            : `<span class="status-badge badge-discrepancy">DEBIT NOTE</span>`;
+            : `<span class="status-badge badge-discrepancy">DISCREPANCY MEMO</span>`;
           return `
             <div class="dash-grn-item">
               <div class="dash-grn-left">
@@ -2133,9 +2365,10 @@ async function loadGRNHistory() {
     grns.forEach(g => {
       const tr = document.createElement("tr");
       const isClean = g.total_discrepancy_value === 0;
+      const disputeSt = g.dispute_status || (isClean ? "NONE" : "OPEN");
       const statusBadge = isClean
         ? `<span class="status-badge badge-clean">CLEAN</span>`
-        : `<span class="status-badge badge-discrepancy">DEBIT NOTE</span>`;
+        : `<button type="button" class="status-badge badge-discrepancy dispute-toggle-btn" onclick="toggleGRNDispute('${g.id}', '${disputeSt === "OPEN" ? "RESOLVED" : "OPEN"}')" title="Tap to toggle OPEN / RESOLVED">${disputeSt}</button>`;
 
       tr.innerHTML = `
         <td data-label="GRN number"><strong>${g.grn_number}</strong></td>
@@ -2234,4 +2467,1144 @@ async function handleCreatePO(e) {
   } catch (err) {
     alert("Failed to create PO");
   }
+}
+
+// ============================================================
+// PHASE 3: Invoice OCR Scan, Unit Math Card, Canvas Stamp,
+// Dual WhatsApp Share & Supplier Reliability Ledger
+// ============================================================
+let latestEvidenceBlob = null;
+let latestEvidenceFilename = "sdtc_evidence.jpg";
+let latestEvidenceTimestamp = "";
+let latestDiscrepancySummaryText = "";
+let latestEvidenceDeliveryId = null;
+let _pendingStartInvoiceId = null;
+let _pendingRetryAction = null;
+let _lastScanFile = null;
+
+function _resetEvidenceState() {
+  latestEvidenceBlob = null;
+  latestEvidenceDeliveryId = null;
+  latestEvidenceTimestamp = "";
+  latestEvidenceFilename = "sdtc_evidence.jpg";
+  const shareBtn = document.getElementById("btn-share-evidence-whatsapp");
+  if (shareBtn) shareBtn.disabled = true;
+  document.getElementById("evidence-preview-row")?.classList.add("hidden");
+  const metaTxt = document.getElementById("evidence-meta-text");
+  if (metaTxt) metaTxt.textContent = "";
+}
+
+function showVoiceRetryBanner(msg, retryFn) {
+  const banner = document.getElementById("voice-retry-banner");
+  const msgEl = document.getElementById("voice-retry-msg");
+  if (!banner) return;
+  if (msgEl) msgEl.textContent = msg;
+  _pendingRetryAction = typeof retryFn === "function" ? retryFn : null;
+  banner.classList.remove("hidden");
+}
+
+function compressImageForOCR(file, maxDim = 1400, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = async () => {
+      URL.revokeObjectURL(url);
+      let w = img.naturalWidth || img.width;
+      let h = img.naturalHeight || img.height;
+      if (w > maxDim || h > maxDim) {
+        const scale = Math.min(maxDim / w, maxDim / h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const toJpegBlob = (q) => new Promise((res) => canvas.toBlob(res, "image/jpeg", q));
+      let q = quality;
+      let blob = await toJpegBlob(q);
+      while (blob && blob.size > 400 * 1024 && q > 0.5) {
+        q -= 0.08;
+        blob = await toJpegBlob(q);
+      }
+      if (!blob) return reject(new Error("OCR compression failed"));
+      resolve({ blob, sizeKB: Math.max(1, Math.round(blob.size / 1024)) });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Failed to read image for compression"));
+    };
+    img.src = url;
+  });
+}
+
+function _formatISTTimestamp(date = new Date()) {
+  const ist = new Date(date.getTime() + 5.5 * 3600 * 1000);
+  const yyyy = ist.getUTCFullYear();
+  const mm = String(ist.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(ist.getUTCDate()).padStart(2, "0");
+  const hh = String(ist.getUTCHours()).padStart(2, "0");
+  const mi = String(ist.getUTCMinutes()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi} IST`;
+}
+
+function _stampImageOnCanvas(file, userName, refCode) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const maxDim = 1280;
+      let w = img.naturalWidth || img.width;
+      let h = img.naturalHeight || img.height;
+      if (w > maxDim || h > maxDim) {
+        const scale = Math.min(maxDim / w, maxDim / h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const barH = Math.max(36, Math.round(h * 0.08));
+      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+      ctx.fillRect(0, h - barH, w, barH);
+      const ts = _formatISTTimestamp();
+      const stampText = `${ts} | By: ${userName} | Ref: ${refCode}`;
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `bold ${Math.max(14, Math.round(barH * 0.42))}px sans-serif`;
+      ctx.textBaseline = "middle";
+      ctx.fillText(stampText, 12, h - barH / 2, w - 24);
+
+      canvas.toBlob((blob) => {
+        if (!blob) return reject(new Error("Canvas compression failed"));
+        resolve({ blob, timestamp: ts, dataUrl: canvas.toDataURL("image/jpeg", 0.85) });
+      }, "image/jpeg", 0.85);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Failed to load image")); };
+    img.src = url;
+  });
+}
+
+function _buildWhatsAppSummaryText() {
+  const supp = document.getElementById("meta-supplier")?.textContent || "Supplier";
+  const ref = document.getElementById("meta-po")?.textContent || currentGRNId || "Delivery";
+  const disc = document.getElementById("debit-amount")?.textContent || "₹0.00";
+  const reason = document.getElementById("debit-reason")?.textContent || "";
+  const ts = latestEvidenceTimestamp || _formatISTTimestamp();
+  return `SDTC Commercial Discrepancy Memo\nSupplier: ${supp}\nRef: ${ref}\nDisputed Value: ${disc}\nDetails: ${reason}\nRecorded: ${ts}`;
+}
+
+function _updateUnitMathCardUI() {
+  const c = Math.max(0, parseInt(document.getElementById("math-containers")?.value || "0", 10));
+  const u = Math.max(0, parseInt(document.getElementById("math-per-container")?.value || "0", 10));
+  const l = Math.max(0, parseInt(document.getElementById("math-loose")?.value || "0", 10));
+  const d = Math.max(0, parseInt(document.getElementById("math-damaged")?.value || "0", 10));
+  const rec = (c > 0 && u > 0) ? (c * u + l) : l;
+  const usable = Math.max(0, rec - d);
+  const formula = (c > 0 && u > 0) ? `${c} × ${u}${l > 0 ? ` + ${l}` : ""} = ${rec}` : `${rec}`;
+  const fEl = document.getElementById("unit-math-formula");
+  const sEl = document.getElementById("unit-math-summary");
+  if (fEl) fEl.textContent = formula;
+  if (sEl) sEl.textContent = `${formula} received | ${d} damaged | ${usable} usable`;
+}
+
+window.toggleGRNDispute = async function(grnId, nextStatus) {
+  try {
+    const res = await fetch(`/api/grns/${encodeURIComponent(grnId)}/dispute-status`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dispute_status: nextStatus }),
+    });
+    if (res.ok) {
+      await loadGRNHistory();
+      await loadSupplierReliabilityCard();
+    }
+  } catch (e) {
+    console.warn("Failed to toggle dispute status:", e);
+  }
+};
+
+async function loadSupplierReliabilityCard() {
+  const card = document.getElementById("supplier-reliability-card");
+  const sel = document.getElementById("sup-rel-select");
+  if (!card || !sel) return;
+  try {
+    const sups = await (await fetch("/api/suppliers", { cache: "no-store" })).json();
+    if (!sups.length) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    const prevVal = sel.value;
+    sel.innerHTML = sups.map((s) => `<option value="${s.id}">${s.name}</option>`).join("");
+    if (prevVal && sups.some((s) => s.id === prevVal)) sel.value = prevVal;
+    const activeId = sel.value;
+    const sum = await (await fetch(`/api/suppliers/${encodeURIComponent(activeId)}/summary`, { cache: "no-store" })).json();
+    document.getElementById("sup-rel-name").textContent = `${sum.supplier_name} — Reliability`;
+    document.getElementById("sup-rel-deliveries").textContent = String(sum.total_deliveries);
+    document.getElementById("sup-rel-discrepancies").textContent = String(sum.discrepancy_count);
+    document.getElementById("sup-rel-disputed").textContent = `₹${Number(sum.total_disputed_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
+    document.getElementById("sup-rel-open").textContent = String(sum.open_claims_count);
+  } catch (e) {}
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  // 1. Invoice Camera Scan + PO-Optional Save & Receive
+  const invScanBtn = document.getElementById("btn-scan-invoice");
+  const invScanInput = document.getElementById("inv-scan-file");
+  const invScanStatus = document.getElementById("inv-scan-status");
+  const invScanRetryRow = document.getElementById("inv-scan-retry-row");
+  const dashScanBtn = document.getElementById("btn-dash-scan-invoice");
+  const heroScanBtn = document.getElementById("btn-hero-scan-receive");
+  const heroQuickBtn = document.getElementById("btn-hero-quick-receive");
+
+  if (heroScanBtn) {
+    heroScanBtn.addEventListener("click", () => {
+      document.getElementById("modal-invoice")?.classList.remove("hidden");
+      invScanInput?.click();
+    });
+  }
+  if (heroQuickBtn) {
+    heroQuickBtn.addEventListener("click", () => {
+      navigateTo("receive");
+      document.getElementById("fallback-text-input")?.focus();
+    });
+  }
+
+  document.getElementById("btn-voice-retry")?.addEventListener("click", () => {
+    document.getElementById("voice-retry-banner")?.classList.add("hidden");
+    if (typeof _pendingRetryAction === "function") _pendingRetryAction();
+  });
+  document.getElementById("btn-voice-edit-manual")?.addEventListener("click", () => {
+    document.getElementById("voice-retry-banner")?.classList.add("hidden");
+    document.getElementById("fallback-text-input")?.focus();
+  });
+
+  if (dashScanBtn) {
+    dashScanBtn.addEventListener("click", () => {
+      document.getElementById("modal-invoice")?.classList.remove("hidden");
+      invScanInput?.click();
+    });
+  }
+
+  async function runInvoiceOCRScan(file) {
+    if (!file) return;
+    _lastScanFile = file;
+    invScanRetryRow?.classList.add("hidden");
+    if (invScanStatus) invScanStatus.textContent = "Compressing invoice photo...";
+    invScanBtn.disabled = true;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    try {
+      const { blob, sizeKB } = await compressImageForOCR(file, 1400, 0.82);
+      if (invScanStatus) invScanStatus.textContent = `Scanning invoice (${sizeKB} KB)...`;
+      const fd = new FormData();
+      fd.append("file", blob, "invoice_scan.jpg");
+      const res = await fetch("/api/invoices/scan", { method: "POST", body: fd, signal: controller.signal });
+      clearTimeout(timeoutId);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        if (invScanStatus) invScanStatus.textContent = `Scan unavailable: ${err.detail || res.status}`;
+        invScanRetryRow?.classList.remove("hidden");
+        return;
+      }
+      const data = await res.json();
+      if (data.invoice_number) document.getElementById("inv-input-number").value = data.invoice_number;
+      if (data.supplier_name) document.getElementById("inv-input-supplier").value = data.supplier_name;
+      const listEl = document.getElementById("inv-items-list");
+      if (listEl && Array.isArray(data.items) && data.items.length > 0) {
+        listEl.innerHTML = "";
+        data.items.forEach((it) => {
+          const div = document.createElement("div");
+          div.className = "po-item-row";
+          div.innerHTML = `
+            <input type="text" class="item-name-input" value="${String(it.name || "").replace(/"/g, "&quot;")}" required />
+            <input type="number" class="item-qty-input" min="1" step="any" value="${Number(it.billed_qty || 1)}" required />
+            <select class="item-unit-input">
+              <option value="piece" ${it.unit === "piece" ? "selected" : ""}>piece</option>
+              <option value="bag" ${it.unit === "bag" ? "selected" : ""}>bag</option>
+              <option value="box" ${it.unit === "box" ? "selected" : ""}>box</option>
+              <option value="kg" ${it.unit === "kg" ? "selected" : ""}>kg</option>
+              <option value="packet" ${it.unit === "packet" ? "selected" : ""}>packet</option>
+              <option value="litre" ${it.unit === "litre" ? "selected" : ""}>litre</option>
+            </select>
+            <input type="number" class="item-price-input" min="0" step="any" value="${Number(it.unit_price || 0)}" required />
+          `;
+          listEl.appendChild(div);
+        });
+      }
+      if (invScanStatus) invScanStatus.textContent = `Pre-filled from ${sizeKB} KB scan. Review and tap Save & Start Receiving.`;
+      if (_copilotScanMode || currentPageName === "home") {
+        _copilotScanMode = false;
+        try {
+          const injRes = await fetch("/api/copilot/inject-invoice", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: copilotSessionId, scanned: data }),
+          });
+          if (injRes.ok) {
+            const injData = await injRes.json();
+            document.getElementById("modal-invoice")?.classList.add("hidden");
+            renderCopilotResponse(injData);
+          }
+        } catch (e) {}
+      }
+    } catch (e) {
+      clearTimeout(timeoutId);
+      if (invScanStatus) {
+        invScanStatus.textContent = e?.name === "AbortError"
+          ? "Scan timed out (15s) — tap Retry or enter fields manually."
+          : "Scan failed — tap Retry or enter fields manually.";
+      }
+      invScanRetryRow?.classList.remove("hidden");
+    } finally {
+      invScanBtn.disabled = false;
+      if (invScanInput) invScanInput.value = "";
+    }
+  }
+
+  document.getElementById("btn-scan-retry")?.addEventListener("click", () => {
+    if (_lastScanFile) runInvoiceOCRScan(_lastScanFile);
+    else invScanInput?.click();
+  });
+  document.getElementById("btn-scan-manual")?.addEventListener("click", () => {
+    invScanRetryRow?.classList.add("hidden");
+    document.getElementById("inv-input-number")?.focus();
+  });
+
+  if (invScanBtn && invScanInput) {
+    invScanBtn.addEventListener("click", () => invScanInput.click());
+    invScanInput.addEventListener("change", () => {
+      const file = invScanInput.files?.[0];
+      if (file) runInvoiceOCRScan(file);
+    });
+  }
+
+  const btnReceiveFromInv = document.getElementById("btn-receive-from-invoice");
+  if (btnReceiveFromInv) {
+    btnReceiveFromInv.addEventListener("click", async () => {
+      const invNumber = document.getElementById("inv-input-number")?.value.trim();
+      const poNumber = document.getElementById("inv-input-po")?.value.trim() || null;
+      const supplierName = document.getElementById("inv-input-supplier")?.value.trim();
+      const rows = document.querySelectorAll("#inv-items-list .po-item-row");
+      const items = [];
+      rows.forEach((r) => {
+        const name = r.querySelector(".item-name-input")?.value.trim();
+        const qty = parseFloat(r.querySelector(".item-qty-input")?.value || "0");
+        const unit = r.querySelector(".item-unit-input")?.value || "piece";
+        const price = parseFloat(r.querySelector(".item-price-input")?.value || "0");
+        if (name && qty > 0) items.push({ item_name: name, invoiced_qty: qty, unit, unit_price: price });
+      });
+      if (!invNumber || !supplierName || !items.length) {
+        alert("Invoice number, supplier name, and at least one item are required.");
+        return;
+      }
+      const saveRes = await fetch("/api/invoices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ invoice_number: invNumber, po_number: poNumber, supplier_name: supplierName, items }),
+      });
+      if (!saveRes.ok) {
+        const err = await saveRes.json().catch(() => ({}));
+        alert(`Error: ${err.detail || saveRes.status}`);
+        return;
+      }
+      const saved = await saveRes.json();
+      _pendingStartInvoiceId = saved.id;
+      document.getElementById("modal-invoice")?.classList.add("hidden");
+      navigateTo("receive");
+      currentGRNId = null;
+      _resetEvidenceState();
+
+      async function _tryStartInvoiceReceiving(invoiceId) {
+        try {
+          const startRes = await fetch("/api/receiving/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ language: currentLanguage, invoice_id: invoiceId }),
+          });
+          if (!startRes.ok) {
+            const err = await startRes.json().catch(() => ({}));
+            showVoiceRetryBanner(
+              `Invoice saved, but receiving failed to start (${err.detail || startRes.status}).`,
+              () => _tryStartInvoiceReceiving(invoiceId),
+            );
+            return;
+          }
+          _pendingStartInvoiceId = null;
+          const sData = await startRes.json();
+          currentSessionId = sData.session_id;
+          isSessionCompleted = false;
+          updatePrompt(sData.prompt, "Invoice receiving");
+          stepIndicatorEl.textContent = sData.state;
+          processStateUpdate(sData);
+        } catch (e) {
+          showVoiceRetryBanner(
+            "Invoice saved, but network error prevented starting receiving.",
+            () => _tryStartInvoiceReceiving(invoiceId),
+          );
+        }
+      }
+      await _tryStartInvoiceReceiving(_pendingStartInvoiceId);
+    });
+  }
+
+  // 2. Unit Math Card steppers
+  document.querySelectorAll("[data-math-adj]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const [field, deltaStr] = btn.getAttribute("data-math-adj").split(":");
+      const map = {
+        container_count: "math-containers",
+        units_per_container: "math-per-container",
+        loose_units: "math-loose",
+        damaged_units: "math-damaged",
+      };
+      const inp = document.getElementById(map[field]);
+      if (inp) {
+        inp.value = String(Math.max(0, parseInt(inp.value || "0", 10) + parseInt(deltaStr, 10)));
+        _updateUnitMathCardUI();
+      }
+    });
+  });
+  ["math-containers", "math-per-container", "math-loose", "math-damaged"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", _updateUnitMathCardUI);
+  });
+  document.getElementById("btn-apply-unit-math")?.addEventListener("click", async () => {
+    const c = parseInt(document.getElementById("math-containers")?.value || "0", 10);
+    const u = parseInt(document.getElementById("math-per-container")?.value || "0", 10);
+    const l = parseInt(document.getElementById("math-loose")?.value || "0", 10);
+    const d = parseInt(document.getElementById("math-damaged")?.value || "0", 10);
+    const rec = (c > 0 && u > 0) ? (c * u + l) : l;
+    await handleSpokenInput(`${rec} received, ${d} damaged`, "manual");
+    document.getElementById("unit-math-card")?.classList.add("hidden");
+  });
+
+  // 3. Evidence Photo Canvas Watermark + Dual WhatsApp Share
+  const evBtn = document.getElementById("btn-capture-evidence");
+  const evInput = document.getElementById("evidence-photo-input");
+  const shareBtn = document.getElementById("btn-share-evidence-whatsapp");
+  const waTextBtn = document.getElementById("btn-whatsapp-text-fallback");
+
+  if (evBtn && evInput) {
+    evBtn.addEventListener("click", () => evInput.click());
+    evInput.addEventListener("change", async () => {
+      const file = evInput.files?.[0];
+      if (!file) return;
+      const targetGrnId = currentGRNId;
+      const targetSessionId = currentSessionId;
+      const refCode = document.getElementById("meta-po")?.textContent || targetGrnId || "SDTC-GRN";
+      const safeRef = String(refCode).replace(/[^A-Za-z0-9_-]/g, "_");
+      const metaTxt = document.getElementById("evidence-meta-text");
+      const previewRow = document.getElementById("evidence-preview-row");
+      if (metaTxt) metaTxt.textContent = "Stamping evidence photo...";
+      previewRow?.classList.remove("hidden");
+      try {
+        const stamped = await _stampImageOnCanvas(file, "Receiving Officer", refCode);
+        if (currentGRNId !== targetGrnId || currentSessionId !== targetSessionId) {
+          if (metaTxt) metaTxt.textContent = "Delivery changed — photo discarded.";
+          return;
+        }
+        latestEvidenceBlob = stamped.blob;
+        latestEvidenceDeliveryId = targetGrnId;
+        latestEvidenceTimestamp = stamped.timestamp;
+        latestEvidenceFilename = `evidence_${safeRef}.jpg`;
+
+        const previewImg = document.getElementById("evidence-preview-img");
+        if (previewImg) previewImg.src = stamped.dataUrl;
+        if (metaTxt) metaTxt.textContent = `Stamped ${stamped.timestamp}`;
+
+        if (targetGrnId) {
+          const fd = new FormData();
+          fd.append("file", stamped.blob, latestEvidenceFilename);
+          fd.append("recorded_by", "Receiving Officer");
+          fd.append("captured_at", new Date().toISOString());
+          const upRes = await fetch(`/api/grns/${encodeURIComponent(targetGrnId)}/evidence`, { method: "POST", body: fd });
+          if (upRes.ok) {
+            const upData = await upRes.json();
+            if (currentGRNId === targetGrnId && metaTxt) {
+              metaTxt.textContent = `Saved (${stamped.timestamp}) · SHA-256: ${upData.sha256_hash.slice(0, 12)}...`;
+            }
+          }
+        }
+        if (shareBtn && currentGRNId === targetGrnId) {
+          const testFile = new File([latestEvidenceBlob], latestEvidenceFilename, { type: "image/jpeg" });
+          const canNativeShare = typeof navigator.canShare === "function" && navigator.canShare({ files: [testFile] });
+          shareBtn.disabled = !canNativeShare;
+          if (!canNativeShare) shareBtn.title = "Image file sharing unsupported in this browser — use Open WhatsApp (Text)";
+        }
+      } catch (e) {
+        showGlobalVoiceBanner("Evidence error", "Could not stamp evidence photo.");
+      } finally {
+        evInput.value = "";
+      }
+    });
+  }
+
+  if (shareBtn) {
+    shareBtn.addEventListener("click", async () => {
+      if (!latestEvidenceBlob || latestEvidenceDeliveryId !== currentGRNId || typeof navigator.share !== "function") return;
+      const file = new File([latestEvidenceBlob], latestEvidenceFilename, { type: "image/jpeg" });
+      try {
+        await navigator.share({ files: [file], text: _buildWhatsAppSummaryText() });
+      } catch (e) {}
+    });
+  }
+
+  if (waTextBtn) {
+    waTextBtn.addEventListener("click", () => {
+      const text = encodeURIComponent(_buildWhatsAppSummaryText());
+      window.open(`https://wa.me/?text=${text}`, "_blank", "noopener");
+    });
+  }
+
+  // 4. Supplier Reliability Card & Post-Share Scorecard Jump
+  document.getElementById("sup-rel-select")?.addEventListener("change", loadSupplierReliabilityCard);
+  document.getElementById("btn-view-supplier-scorecard")?.addEventListener("click", async () => {
+    const activeSuppName = (document.getElementById("meta-supplier")?.textContent || "").trim().toLowerCase();
+    navigateTo("deliveries");
+    await loadSupplierReliabilityCard();
+    const sel = document.getElementById("sup-rel-select");
+    if (sel && activeSuppName && activeSuppName !== "-") {
+      const opt = Array.from(sel.options).find((o) => o.textContent.trim().toLowerCase() === activeSuppName);
+      if (opt) {
+        sel.value = opt.value;
+        await loadSupplierReliabilityCard();
+      }
+    }
+    document.getElementById("supplier-reliability-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  loadSupplierReliabilityCard();
+
+  // 5. 1-Click Reset Demo Data & Hands-Free Loop Toggle
+  const hfToggle = document.getElementById("toggle-handsfree-loop");
+  const hfLabel = document.getElementById("handsfree-toggle-label");
+  if (hfToggle) {
+    hfToggle.checked = handsFreeVoiceLoop;
+    if (hfLabel) hfLabel.textContent = handsFreeVoiceLoop ? "Enabled" : "Disabled";
+    hfToggle.addEventListener("change", () => {
+      handsFreeVoiceLoop = hfToggle.checked;
+      localStorage.setItem("sdtc_handsfree_loop", String(handsFreeVoiceLoop));
+      if (hfLabel) hfLabel.textContent = handsFreeVoiceLoop ? "Enabled" : "Disabled";
+    });
+  }
+  document.getElementById("btn-reset-demo")?.addEventListener("click", async () => {
+    if (!confirm("Reset all deliveries, invoices, and suppliers to the clean demo dataset?")) return;
+    try {
+      const res = await fetch("/api/admin/reset-demo", {
+        method: "POST",
+        headers: { "X-Demo-Reset": "confirm" },
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        currentSessionId = null;
+        currentGRNId = null;
+        isSessionCompleted = false;
+        await loadGRNHistory();
+        await loadSupplierReliabilityCard();
+        const supCount = data.suppliers ?? 2;
+        const grnCount = data.grns ?? 6;
+        showGlobalVoiceBanner("Demo Reset", `Demo reset: ${supCount} suppliers, ${grnCount} deliveries loaded`);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(`Failed to reset demo data: ${err.detail || res.status}`);
+      }
+    } catch (e) {
+      alert("Failed to reset demo data.");
+    }
+  });
+
+  // 6. Voice-First Copilot Orb, Dictation & Inline Cards
+  initVoiceCopilot();
+});
+
+const copilotSessionId = `copilot-${Math.random().toString(36).slice(2, 10)}`;
+let _copilotScanMode = false;
+let _copilotRecording = false;
+let _copilotRecorder = null;
+let _copilotChunks = [];
+let _copilotStream = null;
+let _copilotRearmTimer = null;
+
+const neuralAudio = new Audio();
+let _neuralAudioUnlocked = false;
+let _activeNeuralUrl = null;
+let _ttsAbortController = null;
+
+function unlockNeuralAudio() {
+  if (_neuralAudioUnlocked) return;
+  try {
+    neuralAudio.muted = true;
+    neuralAudio.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
+    const p = neuralAudio.play();
+    if (p && typeof p.then === "function") {
+      p.then(() => {
+        neuralAudio.pause();
+        neuralAudio.muted = false;
+        _neuralAudioUnlocked = true;
+      }).catch(() => {
+        neuralAudio.muted = false;
+      });
+    } else {
+      neuralAudio.muted = false;
+      _neuralAudioUnlocked = true;
+    }
+  } catch (e) {
+    neuralAudio.muted = false;
+  }
+}
+
+function stopAllTtsPlayback() {
+  if (_ttsAbortController) {
+    try { _ttsAbortController.abort(); } catch (e) {}
+    _ttsAbortController = null;
+  }
+  try {
+    neuralAudio.pause();
+    neuralAudio.currentTime = 0;
+  } catch (e) {}
+  if (_activeNeuralUrl) {
+    URL.revokeObjectURL(_activeNeuralUrl);
+    _activeNeuralUrl = null;
+  }
+  if ("speechSynthesis" in window) {
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+  }
+}
+
+function _fallbackBrowserSpeech(text, lang, onEnd) {
+  if (!("speechSynthesis" in window)) {
+    if (typeof onEnd === "function") onEnd();
+    return;
+  }
+  try {
+    window.speechSynthesis.cancel();
+    const utt = new SpeechSynthesisUtterance(text);
+    const hasTamil = /[\u0B80-\u0BFF]/.test(text);
+    utt.lang = lang || (hasTamil ? "ta-IN" : "en-IN");
+    const voices = window.speechSynthesis.getVoices();
+    const match = voices.find((v) => v.lang.startsWith(utt.lang.slice(0, 2))) || voices.find((v) => v.lang.startsWith("en"));
+    if (match) utt.voice = match;
+    utt.onend = () => { if (typeof onEnd === "function") onEnd(); };
+    utt.onerror = () => { if (typeof onEnd === "function") onEnd(); };
+    window.speechSynthesis.speak(utt);
+  } catch (e) {
+    if (typeof onEnd === "function") onEnd();
+  }
+}
+
+async function speakCopilotReply(text, langOrAutoRearm = false, onEndCallback = null) {
+  if (!text) return;
+  let autoRearm = false;
+  let lang = _onbSelectedLang || currentLanguage || "ta_en";
+  if (typeof langOrAutoRearm === "boolean") {
+    autoRearm = langOrAutoRearm;
+  } else if (typeof langOrAutoRearm === "string" && langOrAutoRearm.trim()) {
+    lang = langOrAutoRearm.trim();
+  }
+
+  const finish = () => {
+    if (typeof onEndCallback === "function") onEndCallback();
+    if (autoRearm && handsFreeVoiceLoop && currentPageName === "home") _scheduleCopilotRearm();
+  };
+
+  stopAllTtsPlayback();
+  const ctrl = new AbortController();
+  _ttsAbortController = ctrl;
+  const timeoutId = setTimeout(() => ctrl.abort(), 4000);
+
+  try {
+    const res = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, lang }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) {
+      _fallbackBrowserSpeech(text, lang, finish);
+      return;
+    }
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    _activeNeuralUrl = objUrl;
+    neuralAudio.src = objUrl;
+    neuralAudio.onended = () => {
+      if (_activeNeuralUrl === objUrl) {
+        URL.revokeObjectURL(objUrl);
+        _activeNeuralUrl = null;
+      }
+      finish();
+    };
+    neuralAudio.onerror = () => {
+      if (_activeNeuralUrl === objUrl) {
+        URL.revokeObjectURL(objUrl);
+        _activeNeuralUrl = null;
+      }
+      _fallbackBrowserSpeech(text, lang, finish);
+    };
+    await neuralAudio.play();
+  } catch (e) {
+    clearTimeout(timeoutId);
+    if (e?.name === "AbortError" && _ttsAbortController !== ctrl) return;
+    _fallbackBrowserSpeech(text, lang, finish);
+  }
+}
+
+function _scheduleCopilotRearm() {
+  if (_copilotRearmTimer) clearTimeout(_copilotRearmTimer);
+  const orb = document.getElementById("btn-copilot-orb");
+  if (!orb || _copilotRecording) return;
+  startCopilotOrbRecording();
+  _copilotRearmTimer = setTimeout(() => {
+    if (_copilotRecording) stopCopilotOrbRecording();
+  }, 6000);
+}
+
+function _appendCopilotBubble(role, text) {
+  const stream = document.getElementById("copilot-stream");
+  if (!stream || !text) return;
+  document.getElementById("copilot-empty-prompts")?.classList.add("hidden");
+  const div = document.createElement("div");
+  div.className = role === "user" ? "copilot-msg copilot-msg-user" : "copilot-msg copilot-msg-ai";
+  div.textContent = text;
+  stream.appendChild(div);
+  stream.scrollTop = stream.scrollHeight;
+}
+
+function renderCopilotResponse(data) {
+  const stream = document.getElementById("copilot-stream");
+  if (!data) return;
+  const pill = document.getElementById("copilot-latency-pill");
+  if (pill && data.timing_ms) {
+    const ms = Math.round(Number(data.timing_ms.total_ms ?? data.timing_ms.nlu_ms ?? 0));
+    const tag = data.timing_ms.path === "fast_deterministic" ? "fast" : "AI";
+    pill.textContent = `⚡ ${ms}ms (${tag})`;
+    pill.classList.remove("hidden");
+  }
+  if (data.reply_text) _appendCopilotBubble("ai", data.reply_text);
+
+  if (stream && data.ui_command === "show_reconciliation_card" && data.card_data) {
+    const c = data.card_data;
+    const card = document.createElement("div");
+    card.className = "copilot-inline-card";
+    card.innerHTML = `
+      <div class="copilot-inline-title">
+        <span>${c.supplier_name || "Supplier"} · ${c.item_name || "Goods"}</span>
+        <span class="badge">${c.discrepancy_type || "READY"}</span>
+      </div>
+      <div class="copilot-inline-meta">
+        <strong>Heard:</strong> "${c.heard_transcript || data.transcript || ""}"<br/>
+        <strong>Math:</strong> ${c.formula || c.received_qty} received | ${c.damaged_qty || 0} damaged | ${c.missing_qty || 0} short<br/>
+        <strong>Loss / Deduction:</strong> ₹${Number(c.discrepancy_cost || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+      </div>
+      <div class="copilot-inline-actions">
+        <button type="button" class="btn btn-sm btn-primary copilot-confirm-btn">Confirm &amp; Save GRN</button>
+        <button type="button" class="btn btn-sm btn-secondary copilot-photo-btn">Take Evidence Photo</button>
+      </div>
+    `;
+    card.querySelector(".copilot-confirm-btn")?.addEventListener("click", () => sendCopilotTurn("confirm"));
+    card.querySelector(".copilot-photo-btn")?.addEventListener("click", () => {
+      document.getElementById("evidence-photo-input")?.click();
+    });
+    stream.appendChild(card);
+    stream.scrollTop = stream.scrollHeight;
+  } else if (stream && data.ui_command === "show_evidence_share_card" && data.card_data) {
+    const c = data.card_data;
+    const card = document.createElement("div");
+    card.className = "copilot-inline-card";
+    card.innerHTML = `
+      <div class="copilot-inline-title">
+        <span>Saved ${c.grn_number || "GRN"}</span>
+        <span class="badge">${c.dispute_status || "SAVED"}</span>
+      </div>
+      <div class="copilot-inline-meta">
+        Accepted: ₹${Number(c.total_accepted_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })} ·
+        Disputed: ₹${Number(c.total_discrepancy_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+      </div>
+      <div class="copilot-inline-actions">
+        <button type="button" class="btn btn-sm btn-secondary copilot-ev-btn">Capture Evidence Photo</button>
+        <button type="button" class="btn btn-sm btn-primary copilot-wa-btn">Open WhatsApp (Text)</button>
+      </div>
+    `;
+    card.querySelector(".copilot-ev-btn")?.addEventListener("click", () => {
+      currentGRNId = c.grn_id || currentGRNId;
+      document.getElementById("evidence-photo-input")?.click();
+    });
+    card.querySelector(".copilot-wa-btn")?.addEventListener("click", () => {
+      const txt = encodeURIComponent(`SDTC Discrepancy Memo ${c.grn_number || ""}\nSupplier: ${c.supplier_name || ""}\nDisputed: ₹${Number(c.total_discrepancy_value || 0).toFixed(2)}`);
+      window.open(`https://wa.me/?text=${txt}`, "_blank", "noopener");
+    });
+    stream.appendChild(card);
+    stream.scrollTop = stream.scrollHeight;
+    loadGRNHistory();
+    loadSupplierReliabilityCard();
+  } else if (stream && data.ui_command === "show_supplier_card" && data.card_data) {
+    const c = data.card_data;
+    const card = document.createElement("div");
+    card.className = "copilot-inline-card";
+    card.innerHTML = `
+      <div class="copilot-inline-title">
+        <span>${c.supplier_name || "Supplier Risk Scorecard"}</span>
+        <span class="badge">${c.open_claims_count || 0} OPEN</span>
+      </div>
+      <div class="copilot-inline-meta">
+        Deliveries: <strong>${c.total_deliveries ?? "—"}</strong> ·
+        Disputed Value: <strong>₹${Number(c.total_disputed_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
+      </div>
+    `;
+    stream.appendChild(card);
+    stream.scrollTop = stream.scrollHeight;
+  }
+
+  if (data.ui_command === "open_invoice_scan") {
+    _copilotScanMode = true;
+    document.getElementById("modal-invoice")?.classList.remove("hidden");
+    document.getElementById("inv-scan-file")?.click();
+  } else if (data.ui_command === "open_evidence_camera") {
+    document.getElementById("evidence-photo-input")?.click();
+  } else if (data.ui_command === "trigger_whatsapp_share") {
+    document.getElementById("btn-whatsapp-text-fallback")?.click();
+  }
+
+  speakCopilotReply(data.reply_text, Boolean(data.auto_rearm_mic));
+}
+
+async function sendCopilotTurn(transcript) {
+  const clean = (transcript || "").trim();
+  if (!clean) return;
+  _appendCopilotBubble("user", clean);
+  playEarcon("blip");
+  try {
+    const res = await fetch("/api/copilot/turn", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: copilotSessionId,
+        transcript: clean,
+        ui_context: { current_page: currentPageName },
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      renderCopilotResponse(data);
+    }
+  } catch (e) {
+    _appendCopilotBubble("ai", "Network slow — please retry or edit manually.");
+  }
+}
+
+let _ampRafId = null;
+let _ampCtx = null;
+let _ampSource = null;
+
+function startAmplitudeMeter(stream, targetEl) {
+  stopAmplitudeMeter(targetEl);
+  if (!stream || !targetEl) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    _ampCtx = _earconCtx && _earconCtx.state !== "closed" ? _earconCtx : new AudioCtx();
+    if (_ampCtx.state === "suspended") _ampCtx.resume().catch(() => {});
+    const analyser = _ampCtx.createAnalyser();
+    analyser.fftSize = 256;
+    _ampSource = _ampCtx.createMediaStreamSource(stream);
+    _ampSource.connect(analyser);
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    const tick = () => {
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = (data[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.min(1, Math.sqrt(sum / data.length) * 3.0);
+      targetEl.style.transform = `scale(${(1 + rms * 0.65).toFixed(3)})`;
+      _ampRafId = requestAnimationFrame(tick);
+    };
+    _ampRafId = requestAnimationFrame(tick);
+  } catch (e) {}
+}
+
+function stopAmplitudeMeter(targetEl) {
+  if (_ampRafId) {
+    cancelAnimationFrame(_ampRafId);
+    _ampRafId = null;
+  }
+  if (_ampSource) {
+    try { _ampSource.disconnect(); } catch (e) {}
+    _ampSource = null;
+  }
+  if (targetEl) targetEl.style.transform = "scale(1)";
+}
+
+let _onbRecording = false;
+let _onbStarting = false;
+let _onbRecorder = null;
+let _onbChunks = [];
+let _onbStream = null;
+let _copilotStarting = false;
+
+function _renderSoundcheckResult(data) {
+  const card = document.getElementById("onb-result-card");
+  const heardEl = document.getElementById("onb-res-heard");
+  const mathEl = document.getElementById("onb-res-math");
+  const latEl = document.getElementById("onb-res-latency");
+  const statusEl = document.getElementById("onb-orb-status");
+  if (!data || !card) return;
+
+  const c = data.card_data || {};
+  const recQty = Number(c.received_qty ?? 0);
+  const transcript = String(c.heard_transcript || data.transcript || "").trim();
+  if (data.empty_asr || !transcript) {
+    if (statusEl) statusEl.textContent = "No speech detected — speak clearly or tap Simulate";
+    return;
+  }
+  if (recQty <= 0) {
+    if (statusEl) statusEl.textContent = `Heard "${transcript}" — could not parse quantity. Try again or tap Simulate.`;
+    return;
+  }
+
+  if (heardEl) heardEl.textContent = `"${transcript}"`;
+  if (mathEl) {
+    mathEl.textContent = `${c.formula || recQty} received · ${c.missing_qty ?? 0} short · ${c.damaged_qty ?? 0} damaged`;
+  }
+  if (latEl && data.timing_ms) {
+    latEl.textContent = `⚡ ${Math.round(Number(data.timing_ms.total_ms ?? data.timing_ms.nlu_ms ?? 0))}ms`;
+  }
+  if (statusEl) statusEl.textContent = "Soundcheck complete!";
+  card.classList.remove("hidden");
+  playEarcon("blip");
+  speakCopilotReply(data.reply_text, false);
+
+  if (_onbAutoEnterTimer) clearTimeout(_onbAutoEnterTimer);
+  _onbAutoEnterTimer = setTimeout(() => {
+    const flow = document.getElementById("onboarding-flow");
+    if (flow && !flow.classList.contains("hidden")) {
+      enterWorkspace("home", true);
+    }
+  }, 2500);
+}
+
+async function runSoundcheckDryRun(transcript) {
+  const statusEl = document.getElementById("onb-orb-status");
+  if (statusEl) statusEl.textContent = "Checking with AI...";
+  try {
+    const res = await fetch("/api/copilot/turn", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: "onb-dry-run",
+        transcript,
+        dry_run: true,
+      }),
+    });
+    if (res.ok) _renderSoundcheckResult(await res.json());
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "Network slow — tap Simulate or Skip";
+  }
+}
+
+async function startOnbOrbRecording() {
+  if (_onbRecording || _onbStarting) return;
+  _onbStarting = true;
+  const orb = document.getElementById("onb-orb-btn");
+  const ring = document.getElementById("onb-orb-ring");
+  const statusEl = document.getElementById("onb-orb-status");
+  try {
+    playEarcon("open");
+    unlockNeuralAudio();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    if (!_onbStarting) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    _onbStream = stream;
+    startAmplitudeMeter(_onbStream, ring);
+    _onbChunks = [];
+    _onbRecorder = new MediaRecorder(_onbStream);
+    _onbRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) _onbChunks.push(ev.data);
+    };
+    _onbRecorder.onstop = async () => {
+      stopAmplitudeMeter(ring);
+      if (_onbStream) {
+        _onbStream.getTracks().forEach((t) => t.stop());
+        _onbStream = null;
+      }
+      if (!_onbChunks.length) return;
+      orb?.classList.add("is-processing");
+      if (statusEl) statusEl.textContent = "Listening complete — transcribing...";
+      const stageTimer = setTimeout(() => {
+        if (orb?.classList.contains("is-processing") && statusEl) {
+          statusEl.textContent = "Understanding Tamil/English & checking math...";
+        }
+      }, 900);
+      const rawBlob = new Blob(_onbChunks, { type: _onbRecorder.mimeType || "audio/webm" });
+      try {
+        const wavBlob = await _convertBlobToWav16k(rawBlob);
+        if (!wavBlob || wavBlob.size <= 44) {
+          if (statusEl) statusEl.textContent = "Mic captured silence — check Chrome mic permission or Bluetooth";
+          return;
+        }
+        const fd = new FormData();
+        fd.append("audio", wavBlob, "soundcheck.wav");
+        fd.append("session_id", "onb-dry-run");
+        fd.append("dry_run", "true");
+        const res = await fetch("/api/copilot/audio", { method: "POST", body: fd });
+        if (res.ok) {
+          _renderSoundcheckResult(await res.json());
+        } else {
+          const errJson = await res.json().catch(() => ({}));
+          const detail = errJson?.detail?.message || errJson?.detail || `HTTP ${res.status}`;
+          if (statusEl) statusEl.textContent = `Voice check error (${detail}) — tap Simulate or Skip`;
+        }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Upload failed (${err?.message || "network"}) — tap Simulate or Skip`;
+      } finally {
+        clearTimeout(stageTimer);
+        orb?.classList.remove("is-processing");
+      }
+    };
+    _onbRecorder.start();
+    _onbRecording = true;
+    orb?.classList.add("recording");
+    if (statusEl) statusEl.textContent = "Listening... Tap orb to stop";
+  } catch (e) {
+    _onbRecording = false;
+    document.getElementById("onb-mic-hint")?.classList.remove("hidden");
+  } finally {
+    _onbStarting = false;
+  }
+}
+
+function stopOnbOrbRecording() {
+  _onbStarting = false;
+  if (!_onbRecording) return;
+  _onbRecording = false;
+  playEarcon("blip");
+  document.getElementById("onb-orb-btn")?.classList.remove("recording");
+  try {
+    if (_onbRecorder && _onbRecorder.state !== "inactive") _onbRecorder.stop();
+  } catch (e) {}
+}
+
+async function startCopilotOrbRecording() {
+  if (_copilotRecording || _copilotStarting) return;
+  _copilotStarting = true;
+  const orb = document.getElementById("btn-copilot-orb");
+  const label = document.getElementById("copilot-orb-label");
+  try {
+    playEarcon("open");
+    unlockNeuralAudio();
+    if (!_copilotStream) {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      if (!_copilotStarting) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      _copilotStream = stream;
+    }
+    startAmplitudeMeter(_copilotStream, orb);
+    _copilotChunks = [];
+    _copilotRecorder = new MediaRecorder(_copilotStream);
+    _copilotRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) _copilotChunks.push(ev.data);
+    };
+    _copilotRecorder.onstop = async () => {
+      stopAmplitudeMeter(orb);
+      if (!_copilotChunks.length) return;
+      orb?.classList.add("is-processing");
+      if (label) label.textContent = "Transcribing...";
+      const stageTimer = setTimeout(() => {
+        if (orb?.classList.contains("is-processing") && label) {
+          label.textContent = "Checking math...";
+        }
+      }, 900);
+      const rawBlob = new Blob(_copilotChunks, { type: _copilotRecorder.mimeType || "audio/webm" });
+      try {
+        const wavBlob = await _convertBlobToWav16k(rawBlob);
+        const fd = new FormData();
+        fd.append("audio", wavBlob, "copilot.wav");
+        fd.append("session_id", copilotSessionId);
+        fd.append("ui_context", JSON.stringify({ current_page: currentPageName }));
+        const res = await fetch("/api/copilot/audio", { method: "POST", body: fd });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.transcript) _appendCopilotBubble("user", data.transcript);
+          renderCopilotResponse(data);
+        }
+      } catch (err) {
+        _appendCopilotBubble("ai", "Audio upload failed — use Wispr Flow dictation or retry.");
+      } finally {
+        clearTimeout(stageTimer);
+        orb?.classList.remove("is-processing");
+        if (label) label.textContent = "Tap to Speak";
+      }
+    };
+    _copilotRecorder.start();
+    _copilotRecording = true;
+    orb?.classList.add("recording");
+    if (label) label.textContent = "Listening... Tap to Stop";
+  } catch (e) {
+    _copilotRecording = false;
+    document.getElementById("copilot-dictate-input")?.focus();
+  } finally {
+    _copilotStarting = false;
+  }
+}
+
+function stopCopilotOrbRecording() {
+  _copilotStarting = false;
+  if (!_copilotRecording) return;
+  _copilotRecording = false;
+  if (_copilotRearmTimer) {
+    clearTimeout(_copilotRearmTimer);
+    _copilotRearmTimer = null;
+  }
+  playEarcon("blip");
+  const orb = document.getElementById("btn-copilot-orb");
+  const label = document.getElementById("copilot-orb-label");
+  orb?.classList.remove("recording");
+  if (label) label.textContent = "Tap to Speak";
+  try {
+    if (_copilotRecorder && _copilotRecorder.state !== "inactive") _copilotRecorder.stop();
+  } catch (e) {}
+}
+
+function initVoiceCopilot() {
+  document.getElementById("btn-copilot-orb")?.addEventListener("click", () => {
+    if (_copilotRecording) stopCopilotOrbRecording();
+    else startCopilotOrbRecording();
+  });
+  document.getElementById("copilot-dictate-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("copilot-dictate-input");
+    const val = inp?.value.trim();
+    if (val) {
+      inp.value = "";
+      sendCopilotTurn(val);
+    }
+  });
+  document.querySelectorAll(".copilot-prompt-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      unlockNeuralAudio();
+      const p = btn.getAttribute("data-prompt");
+      if (p) sendCopilotTurn(p);
+    });
+  });
+  // Pre-warm onboarding greeting neural TTS cache silently
+  try {
+    const defCue = (_ONB_SAMPLE_PHRASES[_onbSelectedLang] || _ONB_SAMPLE_PHRASES["ta-IN"]).cue;
+    fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: defCue, lang: _onbSelectedLang || "ta-IN" }),
+    }).catch(() => {});
+  } catch (e) {}
 }
