@@ -5,10 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Supplier Delivery Truth Checker</title>
   <link rel="icon" href="data:," />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+Tamil:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=20261206e" />
+  <link rel="stylesheet" href="style.css?v=20261208a" />
 </head>
 <body>
   <div id="app-root">
@@ -167,7 +164,7 @@
           <div class="section-header">
             <div>
               <h1 class="page-title" id="dashboard-greeting">Your deliveries. Your voice. Verified.</h1>
-              <p class="page-subtitle">Demo Workspace — Record incoming goods, verify discrepancies, and control your workspace using natural speech.</p>
+              <p class="page-subtitle">Voice-first receiving, discrepancy checks, and instant proof.</p>
             </div>
           </div>
 
@@ -189,7 +186,7 @@
           <div class="copilot-shell card" id="copilot-shell">
             <div class="copilot-stream" id="copilot-stream" aria-live="polite">
               <div class="copilot-empty-prompts" id="copilot-empty-prompts">
-                <p class="copilot-welcome">Speak naturally in Tamil, Tanglish, or English — I'll calculate everything deterministically and update your ledger.</p>
+                <p class="copilot-welcome">Speak naturally in Tamil, Tanglish, or English.</p>
                 <div class="copilot-chip-row">
                   <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Bill scan pannu">Scan a bill</button>
                   <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Kumar Electricals 100 copper wire bill, 8 petti 12 piece each, 2 damaged">Log delivery by voice</button>
@@ -199,9 +196,9 @@
             </div>
 
             <div class="copilot-command-bar" id="copilot-command-bar">
-              <button type="button" class="copilot-orb" id="btn-copilot-orb" aria-label="Tap to speak to Voice Copilot">
+              <button type="button" class="copilot-orb is-paused" id="btn-copilot-orb" aria-label="Voice Copilot status and manual override">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-                <span id="copilot-orb-label">Tap to Speak</span>
+                <span id="copilot-orb-label">Listening hands-free — just speak...</span>
               </button>
               <form class="copilot-dictate-form" id="copilot-dictate-form">
                 <input type="text" id="copilot-dictate-input" placeholder="Or dictate with Wispr Flow..." aria-label="Dictate to Voice Copilot" />
@@ -501,7 +498,7 @@
                   <div class="debit-note-sub" id="debit-reason">No deductions calculated yet</div>
                 </div>
                 <div class="evidence-share-bar" id="evidence-share-bar">
-                  <input type="file" id="evidence-photo-input" accept="image/*" capture="environment" class="hidden" />
+                  <input type="file" id="evidence-photo-input" accept="image/*" class="hidden" />
                   <button type="button" id="btn-capture-evidence" class="btn btn-sm btn-secondary">Capture Evidence Photo</button>
                   <button type="button" id="btn-share-evidence-whatsapp" class="btn btn-sm btn-primary" disabled title="Capture an evidence photo or complete a GRN first">Share Evidence + Message</button>
                   <button type="button" id="btn-whatsapp-text-fallback" class="btn btn-sm btn-ghost">Open WhatsApp (Text)</button>
@@ -730,6 +727,17 @@
                 </div>
               </div>
               <div class="settings-subsection">
+                <h4>Continuous Hands-Free VAD</h4>
+                <div class="setting-row">
+                  <label for="toggle-continuous-vad">Continuous Hands-Free VAD</label>
+                  <label class="switch-control">
+                    <input type="checkbox" id="toggle-continuous-vad" checked />
+                    <span id="continuous-vad-label">Enabled</span>
+                  </label>
+                </div>
+                <p class="setting-hint">Zero-tap voice detection with automatic silence endpointing.</p>
+              </div>
+              <div class="settings-subsection">
                 <h4>Hands-Free Voice Loop</h4>
                 <div class="setting-row">
                   <label for="toggle-handsfree-loop">Auto-listen after prompt</label>
@@ -738,7 +746,7 @@
                     <span id="handsfree-toggle-label">Enabled</span>
                   </label>
                 </div>
-                <p class="setting-hint">Automatically re-arms the microphone after voice prompts so you can say Confirm, Take photo, or Send WhatsApp hands-free.</p>
+                <p class="setting-hint">Auto-rearms the mic after spoken prompts for hands-free confirmation.</p>
               </div>
               <div class="settings-subsection">
                 <h4>Shake to Activate</h4>
@@ -757,7 +765,7 @@
                   <label>Motion sensor permission</label>
                   <span class="setting-value" id="motion-permission-status">Checking...</span>
                 </div>
-                <p class="setting-hint" id="shake-explanation">Optional smartphone gesture (enabled by default) that starts microphone listening. Requires device motion support; never confirms, submits, or downloads anything. The microphone button remains available regardless of shake settings.</p>
+                <p class="setting-hint" id="shake-explanation">Shake phone to start listening (enabled by default; never auto-confirms).</p>
               </div>
             </div>
             <div class="card settings-card">
@@ -892,7 +900,7 @@
           </div>
         </div>
         <div class="scan-invoice-bar">
-          <input type="file" id="inv-scan-file" accept="image/*" capture="environment" class="hidden" />
+          <input type="file" id="inv-scan-file" accept="image/*" class="hidden" />
           <button type="button" id="btn-scan-invoice" class="btn btn-sm btn-secondary">Scan Paper Invoice</button>
           <span id="inv-scan-status" class="setting-hint">Upload or capture a paper invoice to pre-fill fields.</span>
           <div id="inv-scan-retry-row" class="retry-action-btns hidden">
@@ -1001,8 +1009,35 @@
         <iframe id="report-iframe" class="report-iframe" title="Goods Received Note Report"></iframe>
       </div>
     </div>
+
+    <!-- Modal: Low-Memory In-App Camera Viewfinder -->
+    <div id="inapp-camera-modal" class="inapp-camera-modal hidden" role="dialog" aria-modal="true" aria-labelledby="inapp-camera-title">
+      <div class="inapp-camera-topbar">
+        <div class="inapp-camera-title-wrap">
+          <span id="inapp-camera-title" class="inapp-camera-title">Camera Viewfinder</span>
+          <span id="inapp-camera-subtitle" class="inapp-camera-subtitle">Align paper invoice or damaged goods</span>
+        </div>
+        <button id="btn-inapp-close" class="inapp-camera-close" type="button" aria-label="Close camera">&times;</button>
+      </div>
+      <div class="inapp-camera-stage">
+        <video id="inapp-camera-video" autoplay playsinline muted></video>
+        <div class="inapp-camera-guide" aria-hidden="true">
+          <span class="guide-corner tl"></span>
+          <span class="guide-corner tr"></span>
+          <span class="guide-corner bl"></span>
+          <span class="guide-corner br"></span>
+        </div>
+      </div>
+      <div class="inapp-camera-controls">
+        <button id="btn-inapp-gallery" class="btn btn-secondary inapp-gallery-btn" type="button">Upload from Gallery</button>
+        <button id="btn-inapp-shutter" class="inapp-shutter-btn" type="button" aria-label="Capture photo">
+          <span class="inapp-shutter-inner"></span>
+        </button>
+        <div class="inapp-controls-spacer" aria-hidden="true"></div>
+      </div>
+    </div>
   </div>
 
-  <script src="app.js?v=20261206e"></script>
+  <script src="app.js?v=20261208a"></script>
 </body>
 </html>

@@ -601,10 +601,10 @@ function _handleDeviceMotion(event) {
     showGlobalVoiceBanner("Shake detected", "Listening activated by shake gesture.");
     const onbFlow = document.getElementById("onboarding-flow");
     const onbStep2 = document.getElementById("onb-step-2");
-    if (onbFlow && !onbFlow.classList.contains("hidden") && onbStep2 && !onbStep2.classList.contains("hidden")) {
-      startOnbOrbRecording();
-    } else if (currentPageName === "home") {
-      startCopilotOrbRecording();
+    if ((onbFlow && !onbFlow.classList.contains("hidden") && onbStep2 && !onbStep2.classList.contains("hidden")) || currentPageName === "home") {
+      if (ContinuousVoiceEngine.state === "PAUSED") {
+        ContinuousVoiceEngine.arm();
+      }
     } else {
       activateGlobalListening();
     }
@@ -786,10 +786,6 @@ function enterWorkspace(initialPage = "home", markOnboarded = true) {
   }
   stopOnbOrbRecording();
   stopAmplitudeMeter(document.getElementById("onb-orb-ring"));
-  if (_onbStream) {
-    _onbStream.getTracks().forEach((t) => t.stop());
-    _onbStream = null;
-  }
   if (markOnboarded) {
     localStorage.setItem(ONBOARDING_STORAGE_KEY, "true");
     document.getElementById("whats-new-voice-card")?.classList.add("hidden");
@@ -797,6 +793,11 @@ function enterWorkspace(initialPage = "home", markOnboarded = true) {
   document.getElementById("onboarding-flow")?.classList.add("hidden");
   document.getElementById("app-shell")?.classList.remove("hidden");
   navigateTo(initialPage);
+  if (initialPage === "home" && continuousVadEnabled && ContinuousVoiceEngine.state === "PAUSED") {
+    ContinuousVoiceEngine.arm();
+  } else {
+    ContinuousVoiceEngine._syncUI();
+  }
 }
 
 function navigateTo(pageName, recordHistory = true) {
@@ -918,31 +919,20 @@ document.addEventListener("DOMContentLoaded", () => {
       const quoteEl = document.getElementById("onb-prompt-quote");
       if (quoteEl) quoteEl.textContent = cfg.quote;
 
-      // Single-gesture hardware unlock: AudioContext + Neural Audio + Mic probe
+      // Single-gesture hardware unlock: AudioContext + Neural Audio + Continuous VAD
       playEarcon("open");
       unlockNeuralAudio();
-      speakCopilotReply(cfg.cue, lang);
       _setOnboardingStep(2);
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        try {
-          const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
-          probe.getTracks().forEach((t) => t.stop());
-          document.getElementById("onb-mic-hint")?.classList.add("hidden");
-        } catch (err) {
-          document.getElementById("onb-mic-hint")?.classList.remove("hidden");
-        }
-      } else {
-        document.getElementById("onb-mic-hint")?.classList.remove("hidden");
+      if (continuousVadEnabled) {
+        await ContinuousVoiceEngine.arm();
       }
+      speakCopilotReply(cfg.cue, lang);
     });
   });
 
   document.getElementById("btn-onb-skip")?.addEventListener("click", () => enterWorkspace("home", true));
   document.getElementById("btn-onb-enter")?.addEventListener("click", () => enterWorkspace("home", true));
-  document.getElementById("onb-orb-btn")?.addEventListener("click", () => {
-    if (_onbRecording) stopOnbOrbRecording();
-    else startOnbOrbRecording();
-  });
+  document.getElementById("onb-orb-btn")?.addEventListener("click", () => ContinuousVoiceEngine.handleOrbTap());
   document.getElementById("btn-onb-simulate")?.addEventListener("click", () => {
     const cfg = _ONB_SAMPLE_PHRASES[_onbSelectedLang] || _ONB_SAMPLE_PHRASES["ta-IN"];
     runSoundcheckDryRun(cfg.simulate);
@@ -1267,22 +1257,10 @@ function updateLatencyPill(timingMs) {
 function handleVoiceUiAction(action) {
   if (!action) return;
   if (action === "take_photo") {
-    const btn = document.getElementById("btn-capture-evidence");
-    if (btn) {
-      btn.scrollIntoView({ behavior: "smooth", block: "center" });
-      btn.classList.add("voice-action-highlight");
-      btn.focus();
-      setTimeout(() => btn.classList.remove("voice-action-highlight"), 2500);
-      showGlobalVoiceBanner("Evidence Photo", "Tap Capture Evidence Photo (camera requires tap on mobile).");
-    }
+    openInAppCamera("evidence");
   } else if (action === "scan_invoice") {
     document.getElementById("modal-invoice")?.classList.remove("hidden");
-    const scanBtn = document.getElementById("btn-scan-invoice");
-    if (scanBtn) {
-      scanBtn.classList.add("voice-action-highlight");
-      scanBtn.focus();
-      setTimeout(() => scanBtn.classList.remove("voice-action-highlight"), 2500);
-    }
+    openInAppCamera("invoice");
   } else if (action === "send_whatsapp") {
     const shareBtn = document.getElementById("btn-share-evidence-whatsapp");
     const waTextBtn = document.getElementById("btn-whatsapp-text-fallback");
@@ -2653,7 +2631,162 @@ async function loadSupplierReliabilityCard() {
   } catch (e) {}
 }
 
+let _inappCameraStream = null;
+let _inappCameraMode = "invoice";
+let _inappCameraOpening = false;
+let _inappCameraCapturing = false;
+let _inappVoiceWasActive = false;
+let _activeInvoiceScanHandler = null;
+let _activeEvidencePhotoHandler = null;
+
+function _stopInAppCameraStream() {
+  const stream = _inappCameraStream;
+  _inappCameraStream = null;
+  const videoEl = document.getElementById("inapp-camera-video");
+  if (videoEl) {
+    try { videoEl.pause(); } catch (_) {}
+    videoEl.srcObject = null;
+  }
+  if (stream) {
+    stream.getTracks().forEach((track) => {
+      try { track.stop(); } catch (_) {}
+    });
+  }
+}
+
+function _closeInAppCameraModal({ rearmVoice = true } = {}) {
+  try {
+    _stopInAppCameraStream();
+    document.getElementById("inapp-camera-modal")?.classList.add("hidden");
+  } finally {
+    if (rearmVoice && (_inappVoiceWasActive || (continuousVadEnabled && currentPageName === "home"))) {
+      _inappVoiceWasActive = false;
+      setTimeout(() => {
+        ContinuousVoiceEngine.arm().catch(() => {});
+      }, 150);
+    }
+  }
+}
+
+function _triggerGalleryFallback(mode) {
+  const targetId = mode === "invoice" ? "inv-scan-file" : "evidence-photo-input";
+  document.getElementById(targetId)?.click();
+}
+
+async function openInAppCamera(mode = "invoice") {
+  if (_inappCameraOpening) return;
+  _inappCameraOpening = true;
+  _inappCameraMode = mode === "evidence" ? "evidence" : "invoice";
+  _inappVoiceWasActive = ContinuousVoiceEngine.state !== "PAUSED";
+  ContinuousVoiceEngine.pause();
+
+  const modal = document.getElementById("inapp-camera-modal");
+  const videoEl = document.getElementById("inapp-camera-video");
+  const titleEl = document.getElementById("inapp-camera-title");
+  const subEl = document.getElementById("inapp-camera-subtitle");
+  const shutterBtn = document.getElementById("btn-inapp-shutter");
+
+  if (titleEl) {
+    titleEl.textContent = _inappCameraMode === "invoice" ? "Scan Paper Invoice" : "Capture Evidence Photo";
+  }
+  if (subEl) {
+    subEl.textContent = _inappCameraMode === "invoice"
+      ? "Align the supplier bill inside the guide"
+      : "Frame the damaged goods or shortage";
+  }
+  if (shutterBtn) shutterBtn.disabled = false;
+
+  try {
+    if (!modal || !videoEl || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("getUserMedia unavailable");
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1280, max: 1600 },
+        height: { ideal: 960, max: 1200 },
+      },
+      audio: false,
+    });
+    _inappCameraStream = stream;
+    videoEl.srcObject = stream;
+    modal.classList.remove("hidden");
+    await videoEl.play().catch(() => {});
+  } catch (err) {
+    _closeInAppCameraModal({ rearmVoice: false });
+    _triggerGalleryFallback(_inappCameraMode);
+  } finally {
+    _inappCameraOpening = false;
+  }
+}
+
+async function _captureInAppCameraFrame() {
+  if (_inappCameraCapturing || !_inappCameraStream) return;
+  _inappCameraCapturing = true;
+  const shutterBtn = document.getElementById("btn-inapp-shutter");
+  if (shutterBtn) shutterBtn.disabled = true;
+
+  const mode = _inappCameraMode;
+  let capturedFile = null;
+
+  try {
+    const videoEl = document.getElementById("inapp-camera-video");
+    const rawW = (videoEl && videoEl.videoWidth) || 1280;
+    const rawH = (videoEl && videoEl.videoHeight) || 960;
+    const scale = rawW > 1280 ? 1280 / rawW : 1;
+    const targetW = Math.max(1, Math.round(rawW * scale));
+    const targetH = Math.max(1, Math.round(rawH * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (ctx && videoEl) {
+      ctx.drawImage(videoEl, 0, 0, targetW, targetH);
+    }
+
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    if (blob) {
+      const filename = mode === "invoice" ? "invoice_capture.jpg" : "evidence_capture.jpg";
+      try {
+        capturedFile = new File([blob], filename, { type: "image/jpeg" });
+      } catch (_) {
+        capturedFile = blob;
+      }
+    }
+  } finally {
+    _closeInAppCameraModal({ rearmVoice: true });
+    _inappCameraCapturing = false;
+    if (shutterBtn) shutterBtn.disabled = false;
+  }
+
+  if (capturedFile) {
+    if (mode === "invoice" && typeof _activeInvoiceScanHandler === "function") {
+      await _activeInvoiceScanHandler(capturedFile);
+    } else if (mode === "evidence" && typeof _activeEvidencePhotoHandler === "function") {
+      await _activeEvidencePhotoHandler(capturedFile);
+    }
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("btn-inapp-shutter")?.addEventListener("click", _captureInAppCameraFrame);
+  document.getElementById("btn-inapp-close")?.addEventListener("click", () => {
+    _closeInAppCameraModal({ rearmVoice: true });
+  });
+  document.getElementById("btn-inapp-gallery")?.addEventListener("click", () => {
+    const mode = _inappCameraMode;
+    _closeInAppCameraModal({ rearmVoice: false });
+    _triggerGalleryFallback(mode);
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      const camModal = document.getElementById("inapp-camera-modal");
+      if (camModal && !camModal.classList.contains("hidden")) {
+        _closeInAppCameraModal({ rearmVoice: true });
+      }
+    }
+  });
   // 1. Invoice Camera Scan + PO-Optional Save & Receive
   const invScanBtn = document.getElementById("btn-scan-invoice");
   const invScanInput = document.getElementById("inv-scan-file");
@@ -2666,7 +2799,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (heroScanBtn) {
     heroScanBtn.addEventListener("click", () => {
       document.getElementById("modal-invoice")?.classList.remove("hidden");
-      invScanInput?.click();
+      openInAppCamera("invoice");
     });
   }
   if (heroQuickBtn) {
@@ -2688,7 +2821,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (dashScanBtn) {
     dashScanBtn.addEventListener("click", () => {
       document.getElementById("modal-invoice")?.classList.remove("hidden");
-      invScanInput?.click();
+      openInAppCamera("invoice");
     });
   }
 
@@ -2768,9 +2901,11 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  _activeInvoiceScanHandler = runInvoiceOCRScan;
+
   document.getElementById("btn-scan-retry")?.addEventListener("click", () => {
     if (_lastScanFile) runInvoiceOCRScan(_lastScanFile);
-    else invScanInput?.click();
+    else openInAppCamera("invoice");
   });
   document.getElementById("btn-scan-manual")?.addEventListener("click", () => {
     invScanRetryRow?.classList.add("hidden");
@@ -2778,10 +2913,13 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   if (invScanBtn && invScanInput) {
-    invScanBtn.addEventListener("click", () => invScanInput.click());
+    invScanBtn.addEventListener("click", () => openInAppCamera("invoice"));
     invScanInput.addEventListener("change", () => {
       const file = invScanInput.files?.[0];
       if (file) runInvoiceOCRScan(file);
+      if (continuousVadEnabled && currentPageName === "home") {
+        setTimeout(() => ContinuousVoiceEngine.arm().catch(() => {}), 150);
+      }
     });
   }
 
@@ -2890,57 +3028,65 @@ document.addEventListener("DOMContentLoaded", () => {
   const shareBtn = document.getElementById("btn-share-evidence-whatsapp");
   const waTextBtn = document.getElementById("btn-whatsapp-text-fallback");
 
-  if (evBtn && evInput) {
-    evBtn.addEventListener("click", () => evInput.click());
-    evInput.addEventListener("change", async () => {
-      const file = evInput.files?.[0];
-      if (!file) return;
-      const targetGrnId = currentGRNId;
-      const targetSessionId = currentSessionId;
-      const refCode = document.getElementById("meta-po")?.textContent || targetGrnId || "SDTC-GRN";
-      const safeRef = String(refCode).replace(/[^A-Za-z0-9_-]/g, "_");
-      const metaTxt = document.getElementById("evidence-meta-text");
-      const previewRow = document.getElementById("evidence-preview-row");
-      if (metaTxt) metaTxt.textContent = "Stamping evidence photo...";
-      previewRow?.classList.remove("hidden");
-      try {
-        const stamped = await _stampImageOnCanvas(file, "Receiving Officer", refCode);
-        if (currentGRNId !== targetGrnId || currentSessionId !== targetSessionId) {
-          if (metaTxt) metaTxt.textContent = "Delivery changed — photo discarded.";
-          return;
-        }
-        latestEvidenceBlob = stamped.blob;
-        latestEvidenceDeliveryId = targetGrnId;
-        latestEvidenceTimestamp = stamped.timestamp;
-        latestEvidenceFilename = `evidence_${safeRef}.jpg`;
+  async function _handleEvidencePhotoFile(file) {
+    if (!file) return;
+    const targetGrnId = currentGRNId;
+    const targetSessionId = currentSessionId;
+    const refCode = document.getElementById("meta-po")?.textContent || targetGrnId || "SDTC-GRN";
+    const safeRef = String(refCode).replace(/[^A-Za-z0-9_-]/g, "_");
+    const metaTxt = document.getElementById("evidence-meta-text");
+    const previewRow = document.getElementById("evidence-preview-row");
+    if (metaTxt) metaTxt.textContent = "Stamping evidence photo...";
+    previewRow?.classList.remove("hidden");
+    try {
+      const stamped = await _stampImageOnCanvas(file, "Receiving Officer", refCode);
+      if (currentGRNId !== targetGrnId || currentSessionId !== targetSessionId) {
+        if (metaTxt) metaTxt.textContent = "Delivery changed — photo discarded.";
+        return;
+      }
+      latestEvidenceBlob = stamped.blob;
+      latestEvidenceDeliveryId = targetGrnId;
+      latestEvidenceTimestamp = stamped.timestamp;
+      latestEvidenceFilename = `evidence_${safeRef}.jpg`;
 
-        const previewImg = document.getElementById("evidence-preview-img");
-        if (previewImg) previewImg.src = stamped.dataUrl;
-        if (metaTxt) metaTxt.textContent = `Stamped ${stamped.timestamp}`;
+      const previewImg = document.getElementById("evidence-preview-img");
+      if (previewImg) previewImg.src = stamped.dataUrl;
+      if (metaTxt) metaTxt.textContent = `Stamped ${stamped.timestamp}`;
 
-        if (targetGrnId) {
-          const fd = new FormData();
-          fd.append("file", stamped.blob, latestEvidenceFilename);
-          fd.append("recorded_by", "Receiving Officer");
-          fd.append("captured_at", new Date().toISOString());
-          const upRes = await fetch(`/api/grns/${encodeURIComponent(targetGrnId)}/evidence`, { method: "POST", body: fd });
-          if (upRes.ok) {
-            const upData = await upRes.json();
-            if (currentGRNId === targetGrnId && metaTxt) {
-              metaTxt.textContent = `Saved (${stamped.timestamp}) · SHA-256: ${upData.sha256_hash.slice(0, 12)}...`;
-            }
+      if (targetGrnId) {
+        const fd = new FormData();
+        fd.append("file", stamped.blob, latestEvidenceFilename);
+        fd.append("recorded_by", "Receiving Officer");
+        fd.append("captured_at", new Date().toISOString());
+        const upRes = await fetch(`/api/grns/${encodeURIComponent(targetGrnId)}/evidence`, { method: "POST", body: fd });
+        if (upRes.ok) {
+          const upData = await upRes.json();
+          if (currentGRNId === targetGrnId && metaTxt) {
+            metaTxt.textContent = `Saved (${stamped.timestamp}) · SHA-256: ${upData.sha256_hash.slice(0, 12)}...`;
           }
         }
-        if (shareBtn && currentGRNId === targetGrnId) {
-          const testFile = new File([latestEvidenceBlob], latestEvidenceFilename, { type: "image/jpeg" });
-          const canNativeShare = typeof navigator.canShare === "function" && navigator.canShare({ files: [testFile] });
-          shareBtn.disabled = !canNativeShare;
-          if (!canNativeShare) shareBtn.title = "Image file sharing unsupported in this browser — use Open WhatsApp (Text)";
-        }
-      } catch (e) {
-        showGlobalVoiceBanner("Evidence error", "Could not stamp evidence photo.");
-      } finally {
-        evInput.value = "";
+      }
+      if (shareBtn && currentGRNId === targetGrnId) {
+        const testFile = new File([latestEvidenceBlob], latestEvidenceFilename, { type: "image/jpeg" });
+        const canNativeShare = typeof navigator.canShare === "function" && navigator.canShare({ files: [testFile] });
+        shareBtn.disabled = !canNativeShare;
+        if (!canNativeShare) shareBtn.title = "Image file sharing unsupported in this browser — use Open WhatsApp (Text)";
+      }
+    } catch (e) {
+      showGlobalVoiceBanner("Evidence error", "Could not stamp evidence photo.");
+    } finally {
+      if (evInput) evInput.value = "";
+    }
+  }
+  _activeEvidencePhotoHandler = _handleEvidencePhotoFile;
+
+  if (evBtn && evInput) {
+    evBtn.addEventListener("click", () => openInAppCamera("evidence"));
+    evInput.addEventListener("change", async () => {
+      const file = evInput.files?.[0];
+      if (file) await _handleEvidencePhotoFile(file);
+      if (continuousVadEnabled && currentPageName === "home") {
+        setTimeout(() => ContinuousVoiceEngine.arm().catch(() => {}), 150);
       }
     });
   }
@@ -2981,6 +3127,22 @@ document.addEventListener("DOMContentLoaded", () => {
   loadSupplierReliabilityCard();
 
   // 5. 1-Click Reset Demo Data & Hands-Free Loop Toggle
+  const vadToggle = document.getElementById("toggle-continuous-vad");
+  const vadLabel = document.getElementById("continuous-vad-label");
+  if (vadToggle) {
+    vadToggle.checked = continuousVadEnabled;
+    if (vadLabel) vadLabel.textContent = continuousVadEnabled ? "Enabled" : "Disabled";
+    vadToggle.addEventListener("change", () => {
+      continuousVadEnabled = vadToggle.checked;
+      localStorage.setItem("sdtc_continuous_vad", String(continuousVadEnabled));
+      if (vadLabel) vadLabel.textContent = continuousVadEnabled ? "Enabled" : "Disabled";
+      if (!continuousVadEnabled) {
+        ContinuousVoiceEngine.pause();
+      } else if (currentPageName === "home") {
+        ContinuousVoiceEngine.arm();
+      }
+    });
+  }
   const hfToggle = document.getElementById("toggle-handsfree-loop");
   const hfLabel = document.getElementById("handsfree-toggle-label");
   if (hfToggle) {
@@ -3108,9 +3270,21 @@ async function speakCopilotReply(text, langOrAutoRearm = false, onEndCallback = 
     lang = langOrAutoRearm.trim();
   }
 
+  const wasPaused = ContinuousVoiceEngine.state === "PAUSED";
+  if (!wasPaused) {
+    ContinuousVoiceEngine.setState("SPEAKING");
+  }
   const finish = () => {
     if (typeof onEndCallback === "function") onEndCallback();
-    if (autoRearm && handsFreeVoiceLoop && currentPageName === "home") _scheduleCopilotRearm();
+    if (!wasPaused && continuousVadEnabled && handsFreeVoiceLoop) {
+      setTimeout(() => {
+        const onbFlow = document.getElementById("onboarding-flow");
+        const onbActive = onbFlow && !onbFlow.classList.contains("hidden");
+        if (onbActive || currentPageName === "home") {
+          ContinuousVoiceEngine.arm();
+        }
+      }, 180);
+    }
   };
 
   stopAllTtsPlayback();
@@ -3265,9 +3439,9 @@ function renderCopilotResponse(data) {
   if (data.ui_command === "open_invoice_scan") {
     _copilotScanMode = true;
     document.getElementById("modal-invoice")?.classList.remove("hidden");
-    document.getElementById("inv-scan-file")?.click();
+    openInAppCamera("invoice");
   } else if (data.ui_command === "open_evidence_camera") {
-    document.getElementById("evidence-photo-input")?.click();
+    openInAppCamera("evidence");
   } else if (data.ui_command === "trigger_whatsapp_share") {
     document.getElementById("btn-whatsapp-text-fallback")?.click();
   }
@@ -3410,178 +3584,341 @@ async function runSoundcheckDryRun(transcript) {
   }
 }
 
-async function startOnbOrbRecording() {
-  if (_onbRecording || _onbStarting) return;
-  _onbStarting = true;
-  const orb = document.getElementById("onb-orb-btn");
-  const ring = document.getElementById("onb-orb-ring");
-  const statusEl = document.getElementById("onb-orb-status");
-  try {
-    playEarcon("open");
-    unlockNeuralAudio();
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-    if (!_onbStarting) {
-      stream.getTracks().forEach((t) => t.stop());
+let continuousVadEnabled = localStorage.getItem("sdtc_continuous_vad") !== "false";
+
+class _ContinuousVoiceEngine {
+  constructor() {
+    this.state = "PAUSED"; // PAUSED | ARMED | CAPTURING | PROCESSING | SPEAKING
+    this.stream = null;
+    this.ctx = null;
+    this.source = null;
+    this.bandpass = null;
+    this.processor = null;
+    this.silentGain = null;
+    this.sampleRate = 48000;
+    this.noiseFloor = 0.012;
+    this.preRollChunks = [];
+    this.preRollSamples = 0;
+    this.capturedChunks = [];
+    this.capturedSamples = 0;
+    this.onsetMs = 0;
+    this.speechDurationMs = 0;
+    this.trailingSilenceMs = 0;
+    this._arming = false;
+  }
+
+  setState(nextState) {
+    this.state = nextState;
+    this._syncUI();
+  }
+
+  _syncUI() {
+    const onbBtn = document.getElementById("onb-orb-btn");
+    const onbRing = document.getElementById("onb-orb-ring");
+    const onbStatus = document.getElementById("onb-orb-status");
+    const copOrb = document.getElementById("btn-copilot-orb");
+    const copLabel = document.getElementById("copilot-orb-label");
+
+    const states = ["is-armed", "is-capturing", "is-processing", "is-paused", "recording"];
+    [onbBtn, onbRing, copOrb].forEach((el) => {
+      if (!el) return;
+      states.forEach((c) => el.classList.remove(c));
+    });
+
+    const cls = this.state === "ARMED" ? "is-armed"
+      : this.state === "CAPTURING" ? "is-capturing"
+      : this.state === "PROCESSING" ? "is-processing"
+      : this.state === "SPEAKING" ? "is-armed"
+      : "is-paused";
+
+    [onbBtn, onbRing, copOrb].forEach((el) => el?.classList.add(cls));
+    if (onbRing && this.state !== "CAPTURING") onbRing.style.transform = "";
+    if (copOrb && this.state !== "CAPTURING") copOrb.style.transform = "";
+
+    const msgMap = {
+      ARMED: "Listening hands-free — just speak...",
+      CAPTURING: "Hearing you... (pauses automatically when done)",
+      PROCESSING: "Understanding & checking math...",
+      SPEAKING: "Speaking reply...",
+      PAUSED: "Hands-free paused — tap orb or shake to resume",
+    };
+    const msg = msgMap[this.state] || msgMap.PAUSED;
+    if (onbStatus && this.state !== "PROCESSING") onbStatus.textContent = msg;
+    if (copLabel) copLabel.textContent = msg;
+  }
+
+  async arm() {
+    if (this._arming || this.state === "CAPTURING" || this.state === "PROCESSING") return true;
+    this._arming = true;
+    try {
+      unlockNeuralAudio();
+      if (!this.stream || this.stream.getAudioTracks().every((t) => t.readyState !== "live")) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          this.setState("PAUSED");
+          document.getElementById("onb-mic-hint")?.classList.remove("hidden");
+          return false;
+        }
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      }
+      if (!this.ctx || this.ctx.state === "closed") {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === "suspended") {
+        await this.ctx.resume();
+      }
+      this.sampleRate = this.ctx.sampleRate || 48000;
+
+      if (!this.processor) {
+        this.source = this.ctx.createMediaStreamSource(this.stream);
+        this.bandpass = this.ctx.createBiquadFilter();
+        this.bandpass.type = "bandpass";
+        this.bandpass.frequency.value = 1200;
+        this.bandpass.Q.value = 0.7;
+
+        this.processor = this.ctx.createScriptProcessor(2048, 1, 1);
+        this.silentGain = this.ctx.createGain();
+        this.silentGain.gain.value = 0;
+
+        this.processor.onaudioprocess = (ev) => this._onAudioFrame(ev);
+        this.source.connect(this.bandpass);
+        this.bandpass.connect(this.processor);
+        this.processor.connect(this.silentGain);
+        this.silentGain.connect(this.ctx.destination);
+      }
+
+      document.getElementById("onb-mic-hint")?.classList.add("hidden");
+      this.onsetMs = 0;
+      this.speechDurationMs = 0;
+      this.trailingSilenceMs = 0;
+      this.capturedChunks = [];
+      this.capturedSamples = 0;
+      this.setState("ARMED");
+      return true;
+    } catch (e) {
+      this.setState("PAUSED");
+      document.getElementById("onb-mic-hint")?.classList.remove("hidden");
+      return false;
+    } finally {
+      this._arming = false;
+    }
+  }
+
+  pause() {
+    this.onsetMs = 0;
+    this.speechDurationMs = 0;
+    this.trailingSilenceMs = 0;
+    this.capturedChunks = [];
+    this.capturedSamples = 0;
+    this.preRollChunks = [];
+    this.preRollSamples = 0;
+    this.setState("PAUSED");
+  }
+
+  handleOrbTap() {
+    if (this.state === "CAPTURING") {
+      this.forceCommit();
+    } else if (this.state === "ARMED" || this.state === "SPEAKING") {
+      this.pause();
+    } else if (this.state === "PAUSED") {
+      this.arm();
+    }
+  }
+
+  forceCommit() {
+    if (this.state !== "CAPTURING") return;
+    this._sealAndSubmit(true);
+  }
+
+  _pushPreRoll(frameCopy) {
+    const maxSamples = Math.round(this.sampleRate * 0.32);
+    this.preRollChunks.push(frameCopy);
+    this.preRollSamples += frameCopy.length;
+    while (this.preRollSamples > maxSamples && this.preRollChunks.length > 1) {
+      const dropped = this.preRollChunks.shift();
+      this.preRollSamples -= dropped.length;
+    }
+  }
+
+  _onAudioFrame(ev) {
+    if (this.state !== "ARMED" && this.state !== "CAPTURING") return;
+    const input = ev.inputBuffer.getChannelData(0);
+    const frameCopy = new Float32Array(input.length);
+    frameCopy.set(input);
+    const frameMs = (input.length / this.sampleRate) * 1000.0;
+
+    let sumSq = 0;
+    for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+    const frameRms = Math.sqrt(sumSq / input.length);
+
+    const onsetThresh = Math.max(0.012, this.noiseFloor * 2.6);
+    const holdThresh = Math.max(0.009, this.noiseFloor * 1.9);
+
+    if (this.state === "ARMED") {
+      this._pushPreRoll(frameCopy);
+      if (frameRms > onsetThresh) {
+        this.onsetMs += frameMs;
+        if (this.onsetMs >= 120) {
+          this.capturedChunks = this.preRollChunks.slice();
+          this.capturedSamples = this.preRollSamples;
+          this.preRollChunks = [];
+          this.preRollSamples = 0;
+          this.speechDurationMs = this.onsetMs;
+          this.trailingSilenceMs = 0;
+          this.onsetMs = 0;
+          this.setState("CAPTURING");
+        }
+      } else {
+        this.onsetMs = 0;
+        this.noiseFloor = Math.min(0.045, Math.max(0.004, this.noiseFloor * 0.94 + frameRms * 0.06));
+      }
       return;
     }
-    _onbStream = stream;
-    startAmplitudeMeter(_onbStream, ring);
-    _onbChunks = [];
-    _onbRecorder = new MediaRecorder(_onbStream);
-    _onbRecorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) _onbChunks.push(ev.data);
-    };
-    _onbRecorder.onstop = async () => {
-      stopAmplitudeMeter(ring);
-      if (_onbStream) {
-        _onbStream.getTracks().forEach((t) => t.stop());
-        _onbStream = null;
-      }
-      if (!_onbChunks.length) return;
-      orb?.classList.add("is-processing");
-      if (statusEl) statusEl.textContent = "Listening complete — transcribing...";
-      const stageTimer = setTimeout(() => {
-        if (orb?.classList.contains("is-processing") && statusEl) {
-          statusEl.textContent = "Understanding Tamil/English & checking math...";
-        }
-      }, 900);
-      const rawBlob = new Blob(_onbChunks, { type: _onbRecorder.mimeType || "audio/webm" });
-      try {
-        const wavBlob = await _convertBlobToWav16k(rawBlob);
-        if (!wavBlob || wavBlob.size <= 44) {
-          if (statusEl) statusEl.textContent = "Mic captured silence — check Chrome mic permission or Bluetooth";
-          return;
-        }
-        const fd = new FormData();
-        fd.append("audio", wavBlob, "soundcheck.wav");
-        fd.append("session_id", "onb-dry-run");
-        fd.append("dry_run", "true");
-        const res = await fetch("/api/copilot/audio", { method: "POST", body: fd });
-        if (res.ok) {
-          _renderSoundcheckResult(await res.json());
-        } else {
-          const errJson = await res.json().catch(() => ({}));
-          const detail = errJson?.detail?.message || errJson?.detail || `HTTP ${res.status}`;
-          if (statusEl) statusEl.textContent = `Voice check error (${detail}) — tap Simulate or Skip`;
-        }
-      } catch (err) {
-        if (statusEl) statusEl.textContent = `Upload failed (${err?.message || "network"}) — tap Simulate or Skip`;
-      } finally {
-        clearTimeout(stageTimer);
-        orb?.classList.remove("is-processing");
-      }
-    };
-    _onbRecorder.start();
-    _onbRecording = true;
-    orb?.classList.add("recording");
-    if (statusEl) statusEl.textContent = "Listening... Tap orb to stop";
-  } catch (e) {
-    _onbRecording = false;
-    document.getElementById("onb-mic-hint")?.classList.remove("hidden");
-  } finally {
-    _onbStarting = false;
-  }
-}
 
-function stopOnbOrbRecording() {
-  _onbStarting = false;
-  if (!_onbRecording) return;
-  _onbRecording = false;
-  playEarcon("blip");
-  document.getElementById("onb-orb-btn")?.classList.remove("recording");
-  try {
-    if (_onbRecorder && _onbRecorder.state !== "inactive") _onbRecorder.stop();
-  } catch (e) {}
-}
+    // CAPTURING
+    this.capturedChunks.push(frameCopy);
+    this.capturedSamples += frameCopy.length;
 
-async function startCopilotOrbRecording() {
-  if (_copilotRecording || _copilotStarting) return;
-  _copilotStarting = true;
-  const orb = document.getElementById("btn-copilot-orb");
-  const label = document.getElementById("copilot-orb-label");
-  try {
-    playEarcon("open");
-    unlockNeuralAudio();
-    if (!_copilotStream) {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-      if (!_copilotStarting) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      _copilotStream = stream;
+    const scale = (1 + Math.min(1, frameRms * 6.0) * 0.65).toFixed(3);
+    const onbRing = document.getElementById("onb-orb-ring");
+    const copOrb = document.getElementById("btn-copilot-orb");
+    if (onbRing) onbRing.style.transform = `scale(${scale})`;
+    if (copOrb) copOrb.style.transform = `scale(${scale})`;
+
+    if (frameRms >= holdThresh) {
+      this.speechDurationMs += frameMs;
+      this.trailingSilenceMs = 0;
+    } else {
+      this.trailingSilenceMs += frameMs;
     }
-    startAmplitudeMeter(_copilotStream, orb);
-    _copilotChunks = [];
-    _copilotRecorder = new MediaRecorder(_copilotStream);
-    _copilotRecorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) _copilotChunks.push(ev.data);
-    };
-    _copilotRecorder.onstop = async () => {
-      stopAmplitudeMeter(orb);
-      if (!_copilotChunks.length) return;
-      orb?.classList.add("is-processing");
-      if (label) label.textContent = "Transcribing...";
-      const stageTimer = setTimeout(() => {
-        if (orb?.classList.contains("is-processing") && label) {
-          label.textContent = "Checking math...";
-        }
-      }, 900);
-      const rawBlob = new Blob(_copilotChunks, { type: _copilotRecorder.mimeType || "audio/webm" });
-      try {
-        const wavBlob = await _convertBlobToWav16k(rawBlob);
-        const fd = new FormData();
-        fd.append("audio", wavBlob, "copilot.wav");
-        fd.append("session_id", copilotSessionId);
-        fd.append("ui_context", JSON.stringify({ current_page: currentPageName }));
-        const res = await fetch("/api/copilot/audio", { method: "POST", body: fd });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.transcript) _appendCopilotBubble("user", data.transcript);
-          renderCopilotResponse(data);
-        }
-      } catch (err) {
-        _appendCopilotBubble("ai", "Audio upload failed — use Wispr Flow dictation or retry.");
-      } finally {
-        clearTimeout(stageTimer);
-        orb?.classList.remove("is-processing");
-        if (label) label.textContent = "Tap to Speak";
-      }
-    };
-    _copilotRecorder.start();
-    _copilotRecording = true;
-    orb?.classList.add("recording");
-    if (label) label.textContent = "Listening... Tap to Stop";
-  } catch (e) {
-    _copilotRecording = false;
-    document.getElementById("copilot-dictate-input")?.focus();
-  } finally {
-    _copilotStarting = false;
+
+    const totalCapturedMs = (this.capturedSamples / this.sampleRate) * 1000.0;
+    if (this.trailingSilenceMs >= 1100 || totalCapturedMs >= 15000) {
+      this._sealAndSubmit(false);
+    }
+  }
+
+  _sealAndSubmit(forced) {
+    const chunks = this.capturedChunks;
+    const totalSamples = this.capturedSamples;
+    const speechMs = this.speechDurationMs;
+    this.capturedChunks = [];
+    this.capturedSamples = 0;
+    this.onsetMs = 0;
+    this.speechDurationMs = 0;
+    this.trailingSilenceMs = 0;
+
+    if (!forced && speechMs < 380) {
+      this.setState("ARMED");
+      return;
+    }
+    if (!chunks.length || totalSamples === 0) {
+      this.setState("ARMED");
+      return;
+    }
+
+    playEarcon("blip");
+    this.setState("PROCESSING");
+
+    const merged = new Float32Array(totalSamples);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.length;
+    }
+    const wavBlob = _encodeMonoWav16k(merged, this.sampleRate);
+    const onbFlow = document.getElementById("onboarding-flow");
+    if (onbFlow && !onbFlow.classList.contains("hidden")) {
+      submitOnboardingSoundcheckAudio(wavBlob);
+    } else {
+      submitCopilotAudio(wavBlob);
+    }
   }
 }
 
-function stopCopilotOrbRecording() {
-  _copilotStarting = false;
-  if (!_copilotRecording) return;
-  _copilotRecording = false;
-  if (_copilotRearmTimer) {
-    clearTimeout(_copilotRearmTimer);
-    _copilotRearmTimer = null;
-  }
-  playEarcon("blip");
-  const orb = document.getElementById("btn-copilot-orb");
-  const label = document.getElementById("copilot-orb-label");
-  orb?.classList.remove("recording");
-  if (label) label.textContent = "Tap to Speak";
+const ContinuousVoiceEngine = new _ContinuousVoiceEngine();
+
+async function submitOnboardingSoundcheckAudio(wavBlob) {
+  const statusEl = document.getElementById("onb-orb-status");
+  if (statusEl) statusEl.textContent = "Listening complete — transcribing...";
+  const stageTimer = setTimeout(() => {
+    if (ContinuousVoiceEngine.state === "PROCESSING" && statusEl) {
+      statusEl.textContent = "Understanding Tamil/English & checking math...";
+    }
+  }, 900);
   try {
-    if (_copilotRecorder && _copilotRecorder.state !== "inactive") _copilotRecorder.stop();
-  } catch (e) {}
+    if (!wavBlob || wavBlob.size <= 44) {
+      if (statusEl) statusEl.textContent = "Mic captured silence — check Chrome mic permission or Bluetooth";
+      ContinuousVoiceEngine.arm();
+      return;
+    }
+    const fd = new FormData();
+    fd.append("audio", wavBlob, "soundcheck.wav");
+    fd.append("session_id", "onb-dry-run");
+    fd.append("dry_run", "true");
+    const res = await fetch("/api/copilot/audio", { method: "POST", body: fd });
+    if (res.ok) {
+      _renderSoundcheckResult(await res.json());
+    } else {
+      const errJson = await res.json().catch(() => ({}));
+      const detail = errJson?.detail?.message || errJson?.detail || `HTTP ${res.status}`;
+      if (statusEl) statusEl.textContent = `Voice check error (${detail}) — tap Simulate or Skip`;
+      if (continuousVadEnabled) ContinuousVoiceEngine.arm();
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Upload failed (${err?.message || "network"}) — tap Simulate or Skip`;
+    if (continuousVadEnabled) ContinuousVoiceEngine.arm();
+  } finally {
+    clearTimeout(stageTimer);
+  }
 }
+
+async function submitCopilotAudio(wavBlob) {
+  const label = document.getElementById("copilot-orb-label");
+  if (label) label.textContent = "Transcribing...";
+  const stageTimer = setTimeout(() => {
+    if (ContinuousVoiceEngine.state === "PROCESSING" && label) {
+      label.textContent = "Understanding & checking math...";
+    }
+  }, 900);
+  try {
+    const fd = new FormData();
+    fd.append("audio", wavBlob, "copilot.wav");
+    fd.append("session_id", copilotSessionId);
+    fd.append("ui_context", JSON.stringify({ current_page: currentPageName }));
+    const res = await fetch("/api/copilot/audio", { method: "POST", body: fd });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.transcript) _appendCopilotBubble("user", data.transcript);
+      renderCopilotResponse(data);
+    } else if (continuousVadEnabled) {
+      ContinuousVoiceEngine.arm();
+    }
+  } catch (err) {
+    _appendCopilotBubble("ai", "Audio upload failed — use Wispr Flow dictation or retry.");
+    if (continuousVadEnabled) ContinuousVoiceEngine.arm();
+  } finally {
+    clearTimeout(stageTimer);
+    if (ContinuousVoiceEngine.state === "PROCESSING") {
+      ContinuousVoiceEngine.setState(continuousVadEnabled ? "ARMED" : "PAUSED");
+    }
+  }
+}
+
+async function startOnbOrbRecording() { ContinuousVoiceEngine.handleOrbTap(); }
+function stopOnbOrbRecording() { ContinuousVoiceEngine.pause(); }
+async function startCopilotOrbRecording() { ContinuousVoiceEngine.handleOrbTap(); }
+function stopCopilotOrbRecording() { ContinuousVoiceEngine.pause(); }
 
 function initVoiceCopilot() {
-  document.getElementById("btn-copilot-orb")?.addEventListener("click", () => {
-    if (_copilotRecording) stopCopilotOrbRecording();
-    else startCopilotOrbRecording();
-  });
+  document.getElementById("btn-copilot-orb")?.addEventListener("click", () => ContinuousVoiceEngine.handleOrbTap());
   document.getElementById("copilot-dictate-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
     const inp = document.getElementById("copilot-dictate-input");
