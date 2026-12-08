@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Supplier Delivery Truth Checker</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="style.css?v=20261208a" />
+  <link rel="stylesheet" href="style.css?v=20261208b" />
 </head>
 <body>
   <div id="app-root">
@@ -129,7 +129,8 @@
             <div class="top-bar-logo">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
             </div>
-            <span class="top-bar-title">Supplier Delivery Truth Checker</span>
+            <span class="top-bar-title">SDTC</span>
+            <span class="context-chip hidden" id="copilot-context-chip"></span>
           </div>
         </div>
         <div class="top-bar-right">
@@ -186,20 +187,29 @@
           <div class="copilot-shell card" id="copilot-shell">
             <div class="copilot-stream" id="copilot-stream" aria-live="polite">
               <div class="copilot-empty-prompts" id="copilot-empty-prompts">
-                <p class="copilot-welcome">Speak naturally in Tamil, Tanglish, or English.</p>
+                <div class="copilot-ambient-line">
+                  <span class="copilot-ambient-dot" aria-hidden="true"></span>
+                  <p class="copilot-welcome">Just speak — I'm listening</p>
+                </div>
+                <p class="copilot-welcome-sub">Tamil, Tanglish, or English · Zero taps required</p>
                 <div class="copilot-chip-row">
-                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Bill scan pannu">Scan a bill</button>
-                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Kumar Electricals 100 copper wire bill, 8 petti 12 piece each, 2 damaged">Log delivery by voice</button>
-                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Kumar Electricals evlo pending loss?">Check Kumar Electricals risk</button>
+                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Bill scan pannu">Scan paper bill</button>
+                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Kumar Electricals 100 copper wire bill, 8 petti 12 piece each, 2 damaged">Log a shortage</button>
+                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Kumar Electricals evlo pending loss?">Check Kumar Electricals loss</button>
                 </div>
               </div>
             </div>
 
             <div class="copilot-command-bar" id="copilot-command-bar">
-              <button type="button" class="copilot-orb is-paused" id="btn-copilot-orb" aria-label="Voice Copilot status and manual override">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-                <span id="copilot-orb-label">Listening hands-free — just speak...</span>
-              </button>
+              <div class="copilot-orb-dock">
+                <div class="copilot-orb-wrap">
+                  <div class="copilot-orb-ring" id="copilot-orb-ring" aria-hidden="true"></div>
+                  <button type="button" class="copilot-orb is-paused" id="btn-copilot-orb" aria-label="Voice Copilot status and manual override">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                  </button>
+                </div>
+                <span class="copilot-orb-caption" id="copilot-orb-label">Listening hands-free — just speak...</span>
+              </div>
               <form class="copilot-dictate-form" id="copilot-dictate-form">
                 <input type="text" id="copilot-dictate-input" placeholder="Or dictate with Wispr Flow..." aria-label="Dictate to Voice Copilot" />
                 <button type="submit" id="btn-copilot-send" class="btn btn-primary btn-sm">Send</button>
@@ -1038,6 +1048,8 @@
     </div>
   </div>
 
-  <script src="app.js?v=20261208a"></script>
+  <script src="vendor/gsap.min.js?v=20261208b"></script>
+  <script src="motion.js?v=20261208b"></script>
+  <script src="app.js?v=20261208b"></script>
 </body>
 </html>

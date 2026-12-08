@@ -790,8 +790,14 @@ function enterWorkspace(initialPage = "home", markOnboarded = true) {
     localStorage.setItem(ONBOARDING_STORAGE_KEY, "true");
     document.getElementById("whats-new-voice-card")?.classList.add("hidden");
   }
-  document.getElementById("onboarding-flow")?.classList.add("hidden");
-  document.getElementById("app-shell")?.classList.remove("hidden");
+  const onbFlowEl = document.getElementById("onboarding-flow");
+  const appShellEl = document.getElementById("app-shell");
+  if (window.SDTCMotion && typeof window.SDTCMotion.transitionOnboardingToApp === "function") {
+    window.SDTCMotion.transitionOnboardingToApp(onbFlowEl, appShellEl);
+  } else {
+    onbFlowEl?.classList.add("hidden");
+    appShellEl?.classList.remove("hidden");
+  }
   navigateTo(initialPage);
   if (initialPage === "home" && continuousVadEnabled && ContinuousVoiceEngine.state === "PAUSED") {
     ContinuousVoiceEngine.arm();
@@ -2657,7 +2663,12 @@ function _stopInAppCameraStream() {
 function _closeInAppCameraModal({ rearmVoice = true } = {}) {
   try {
     _stopInAppCameraStream();
-    document.getElementById("inapp-camera-modal")?.classList.add("hidden");
+    const modal = document.getElementById("inapp-camera-modal");
+    if (window.SDTCMotion && typeof window.SDTCMotion.animateCameraModal === "function") {
+      window.SDTCMotion.animateCameraModal(modal, false);
+    } else {
+      modal?.classList.add("hidden");
+    }
   } finally {
     if (rearmVoice && (_inappVoiceWasActive || (continuousVadEnabled && currentPageName === "home"))) {
       _inappVoiceWasActive = false;
@@ -2710,7 +2721,11 @@ async function openInAppCamera(mode = "invoice") {
     });
     _inappCameraStream = stream;
     videoEl.srcObject = stream;
-    modal.classList.remove("hidden");
+    if (window.SDTCMotion && typeof window.SDTCMotion.animateCameraModal === "function") {
+      window.SDTCMotion.animateCameraModal(modal, true);
+    } else {
+      modal.classList.remove("hidden");
+    }
     await videoEl.play().catch(() => {});
   } catch (err) {
     _closeInAppCameraModal({ rearmVoice: false });
@@ -3365,17 +3380,29 @@ function renderCopilotResponse(data) {
 
   if (stream && data.ui_command === "show_reconciliation_card" && data.card_data) {
     const c = data.card_data;
+    const ctxChip = document.getElementById("copilot-context-chip");
+    if (ctxChip && c.supplier_name) {
+      ctxChip.textContent = c.supplier_name;
+      ctxChip.classList.remove("hidden");
+    }
     const card = document.createElement("div");
-    card.className = "copilot-inline-card";
+    card.className = "copilot-inline-card copilot-receipt-card";
+    const missingQty = Number(c.missing_qty || 0);
+    const damagedQty = Number(c.damaged_qty || 0);
+    const disputedAmt = Number(c.discrepancy_cost || 0);
     card.innerHTML = `
       <div class="copilot-inline-title">
         <span>${c.supplier_name || "Supplier"} · ${c.item_name || "Goods"}</span>
         <span class="badge">${c.discrepancy_type || "READY"}</span>
       </div>
+      <div class="receipt-equation-hero">${c.formula || c.received_qty} received</div>
+      <div class="receipt-strip">
+        <span class="math-pill math-pill-short">Short: ${missingQty}</span>
+        <span class="math-pill math-pill-damaged">Damaged: ${damagedQty}</span>
+        <span class="math-pill math-pill-loss">Disputed: <strong class="receipt-rupee-val">₹0.00</strong></span>
+      </div>
       <div class="copilot-inline-meta">
-        <strong>Heard:</strong> "${c.heard_transcript || data.transcript || ""}"<br/>
-        <strong>Math:</strong> ${c.formula || c.received_qty} received | ${c.damaged_qty || 0} damaged | ${c.missing_qty || 0} short<br/>
-        <strong>Loss / Deduction:</strong> ₹${Number(c.discrepancy_cost || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+        <span><strong>Heard:</strong> "${c.heard_transcript || data.transcript || ""}"</span>
       </div>
       <div class="copilot-inline-actions">
         <button type="button" class="btn btn-sm btn-primary copilot-confirm-btn">Confirm &amp; Save GRN</button>
@@ -3384,22 +3411,24 @@ function renderCopilotResponse(data) {
     `;
     card.querySelector(".copilot-confirm-btn")?.addEventListener("click", () => sendCopilotTurn("confirm"));
     card.querySelector(".copilot-photo-btn")?.addEventListener("click", () => {
-      document.getElementById("evidence-photo-input")?.click();
+      openInAppCamera("evidence");
     });
     stream.appendChild(card);
     stream.scrollTop = stream.scrollHeight;
+    window.SDTCMotion?.animateCardEntrance(card);
+    window.SDTCMotion?.animateRupeeValue(card.querySelector(".receipt-rupee-val"), disputedAmt);
   } else if (stream && data.ui_command === "show_evidence_share_card" && data.card_data) {
     const c = data.card_data;
     const card = document.createElement("div");
-    card.className = "copilot-inline-card";
+    card.className = "copilot-inline-card copilot-receipt-card";
     card.innerHTML = `
       <div class="copilot-inline-title">
         <span>Saved ${c.grn_number || "GRN"}</span>
         <span class="badge">${c.dispute_status || "SAVED"}</span>
       </div>
-      <div class="copilot-inline-meta">
-        Accepted: ₹${Number(c.total_accepted_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })} ·
-        Disputed: ₹${Number(c.total_discrepancy_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+      <div class="receipt-strip">
+        <span class="math-pill math-pill-ok">Accepted: ₹${Number(c.total_accepted_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+        <span class="math-pill math-pill-loss">Disputed: <strong class="receipt-rupee-val">₹0.00</strong></span>
       </div>
       <div class="copilot-inline-actions">
         <button type="button" class="btn btn-sm btn-secondary copilot-ev-btn">Capture Evidence Photo</button>
@@ -3408,7 +3437,7 @@ function renderCopilotResponse(data) {
     `;
     card.querySelector(".copilot-ev-btn")?.addEventListener("click", () => {
       currentGRNId = c.grn_id || currentGRNId;
-      document.getElementById("evidence-photo-input")?.click();
+      openInAppCamera("evidence");
     });
     card.querySelector(".copilot-wa-btn")?.addEventListener("click", () => {
       const txt = encodeURIComponent(`SDTC Discrepancy Memo ${c.grn_number || ""}\nSupplier: ${c.supplier_name || ""}\nDisputed: ₹${Number(c.total_discrepancy_value || 0).toFixed(2)}`);
@@ -3416,24 +3445,28 @@ function renderCopilotResponse(data) {
     });
     stream.appendChild(card);
     stream.scrollTop = stream.scrollHeight;
+    window.SDTCMotion?.animateCardEntrance(card);
+    window.SDTCMotion?.animateRupeeValue(card.querySelector(".receipt-rupee-val"), Number(c.total_discrepancy_value || 0));
     loadGRNHistory();
     loadSupplierReliabilityCard();
   } else if (stream && data.ui_command === "show_supplier_card" && data.card_data) {
     const c = data.card_data;
     const card = document.createElement("div");
-    card.className = "copilot-inline-card";
+    card.className = "copilot-inline-card copilot-receipt-card";
     card.innerHTML = `
       <div class="copilot-inline-title">
         <span>${c.supplier_name || "Supplier Risk Scorecard"}</span>
         <span class="badge">${c.open_claims_count || 0} OPEN</span>
       </div>
-      <div class="copilot-inline-meta">
-        Deliveries: <strong>${c.total_deliveries ?? "—"}</strong> ·
-        Disputed Value: <strong>₹${Number(c.total_disputed_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
+      <div class="receipt-strip">
+        <span class="math-pill math-pill-ok">Deliveries: ${c.total_deliveries ?? "—"}</span>
+        <span class="math-pill math-pill-loss">Disputed: <strong class="receipt-rupee-val">₹0.00</strong></span>
       </div>
     `;
     stream.appendChild(card);
     stream.scrollTop = stream.scrollHeight;
+    window.SDTCMotion?.animateCardEntrance(card);
+    window.SDTCMotion?.animateRupeeValue(card.querySelector(".receipt-rupee-val"), Number(c.total_disputed_value || 0));
   }
 
   if (data.ui_command === "open_invoice_scan") {
@@ -3617,10 +3650,11 @@ class _ContinuousVoiceEngine {
     const onbRing = document.getElementById("onb-orb-ring");
     const onbStatus = document.getElementById("onb-orb-status");
     const copOrb = document.getElementById("btn-copilot-orb");
+    const copRing = document.getElementById("copilot-orb-ring");
     const copLabel = document.getElementById("copilot-orb-label");
 
     const states = ["is-armed", "is-capturing", "is-processing", "is-paused", "recording"];
-    [onbBtn, onbRing, copOrb].forEach((el) => {
+    [onbBtn, onbRing, copOrb, copRing].forEach((el) => {
       if (!el) return;
       states.forEach((c) => el.classList.remove(c));
     });
@@ -3631,9 +3665,13 @@ class _ContinuousVoiceEngine {
       : this.state === "SPEAKING" ? "is-armed"
       : "is-paused";
 
-    [onbBtn, onbRing, copOrb].forEach((el) => el?.classList.add(cls));
+    [onbBtn, onbRing, copOrb, copRing].forEach((el) => el?.classList.add(cls));
     if (onbRing && this.state !== "CAPTURING") onbRing.style.transform = "";
+    if (copRing && this.state !== "CAPTURING") copRing.style.transform = "";
     if (copOrb && this.state !== "CAPTURING") copOrb.style.transform = "";
+
+    window.SDTCMotion?.setOrbState(onbBtn, onbRing, this.state);
+    window.SDTCMotion?.setOrbState(copOrb, copRing, this.state);
 
     const msgMap = {
       ARMED: "Listening hands-free — just speak...",
