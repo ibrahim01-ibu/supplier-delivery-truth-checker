@@ -949,8 +949,9 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); ou
 
   .dashboard-grid { grid-template-columns: 1fr 1fr; }
   .dash-cta { grid-column: 1 / -1; }
-  .dash-cta-visual { display: flex; align-items: center; justify-content: center; }
+  .dash-cta-visual { display: none !important; }
   .dash-info { grid-column: 1 / -1; }
+  .supplier-rel-metrics { grid-template-columns: repeat(4, 1fr); }
 
   .impact-metrics-grid { grid-template-columns: repeat(4, 1fr); }
   .impact-problems { grid-template-columns: 1fr 1fr; }
@@ -982,7 +983,7 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); ou
   .card, .voice-hud-card { padding: 24px; }
   .mic-center { padding: 12px 0; }
 
-  .top-bar-title { font-size: 16px; }
+  .top-bar-title { display: none; }
 }
 
 /* >= 1440px */
@@ -1690,7 +1691,7 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); ou
   position: fixed;
   inset: 0;
   z-index: 10000;
-  height: 100dvh;
+  max-height: 100dvh;
   width: 100%;
   background: #0B0D12;
   color: #F8FAFC;
@@ -1750,7 +1751,7 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); ou
 
 .inapp-camera-stage {
   position: relative;
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   background: #000000;
   display: flex;
@@ -1759,6 +1760,8 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); ou
   overflow: hidden;
 }
 #inapp-camera-video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -1856,4 +1859,79 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); ou
 }
 .inapp-controls-spacer {
   justify-self: end;
+}
+
+/* ---- Surgical Declutter: Tools Drawer, Reliability Metrics & Mobile Receive Clearance ---- */
+.dash-cta-visual {
+  display: none !important;
+}
+.tools-drawer {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+.tools-drawer-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 10px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.tools-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+.tools-drawer-summary::after {
+  content: "+";
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.tools-drawer[open] > .tools-drawer-summary::after {
+  content: "−";
+}
+.tools-drawer[open] > .dashboard-grid {
+  padding: 0 14px 14px;
+}
+
+.supplier-rel-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.supplier-rel-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.supplier-rel-metrics .meta-k {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.supplier-rel-metrics strong {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+@media (max-width: 1023px) {
+  #section-receive {
+    padding-bottom: 148px;
+  }
 }

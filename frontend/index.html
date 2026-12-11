@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Supplier Delivery Truth Checker</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="style.css?v=20261211b" />
+  <link rel="stylesheet" href="style.css?v=20261211c" />
 </head>
 <body>
   <div id="app-root">
@@ -217,7 +217,9 @@
             </div>
           </div>
 
-          <div class="dashboard-grid">
+          <details class="tools-drawer" id="home-tools-drawer">
+            <summary class="tools-drawer-summary">Tools &amp; Manual Entry</summary>
+            <div class="dashboard-grid">
             <!-- Primary CTA -->
             <div class="dash-card dash-cta">
               <div class="dash-cta-content">
@@ -296,6 +298,7 @@
               </div>
             </div>
           </div>
+          </details>
         </section>
 
         <!-- ===== SECTION: VOICE RECEIVING ===== -->
@@ -560,7 +563,7 @@
             <div class="supplier-rel-metrics">
               <div><span class="meta-k">Deliveries</span><strong id="sup-rel-deliveries">0</strong></div>
               <div><span class="meta-k">Discrepancies</span><strong id="sup-rel-discrepancies">0</strong></div>
-              <div><span class="meta-k">Disputed ₹</span><strong id="sup-rel-disputed">₹0.00</strong></div>
+              <div><span class="meta-k">Disputed</span><strong id="sup-rel-disputed">₹0.00</strong></div>
               <div><span class="meta-k">Open Claims</span><strong id="sup-rel-open">0</strong></div>
             </div>
           </div>
@@ -1050,8 +1053,8 @@
     </div>
   </div>
 
-  <script src="vendor/gsap.min.js?v=20261211b"></script>
-  <script src="motion.js?v=20261211b"></script>
-  <script src="app.js?v=20261211b"></script>
+  <script src="vendor/gsap.min.js?v=20261211c"></script>
+  <script src="motion.js?v=20261211c"></script>
+  <script src="app.js?v=20261211c"></script>
 </body>
 </html>

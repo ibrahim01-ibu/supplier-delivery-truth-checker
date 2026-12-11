@@ -830,6 +830,7 @@ function navigateTo(pageName, recordHistory = true) {
     const sec = document.getElementById(`section-${p}`);
     if (sec) sec.classList.toggle("hidden", p !== target);
   });
+  window.scrollTo({ top: 0, behavior: "instant" });
 
   document.querySelectorAll("[data-nav]").forEach((el) => {
     el.classList.toggle("active", el.getAttribute("data-nav") === target);
@@ -1067,12 +1068,35 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-inv-voice")?.addEventListener("click", () => startFormVoiceWorkflow("invoice", true));
   document.getElementById("btn-supp-voice")?.addEventListener("click", () => startFormVoiceWorkflow("supplier", true));
 
+  // Modal voice/VAD isolation helpers
+  let _modalPausedContinuousVoice = false;
+  function _openFormModal(modalEl) {
+    if (!modalEl) return;
+    if (ContinuousVoiceEngine.state !== "PAUSED") {
+      _modalPausedContinuousVoice = true;
+      ContinuousVoiceEngine.pause();
+    }
+    modalEl.classList.remove("hidden");
+  }
+  function _closeFormModal(modalEl) {
+    clearActiveFormWorkflow();
+    modalEl?.classList.add("hidden");
+    if (_modalPausedContinuousVoice || (continuousVadEnabled && currentPageName === "home")) {
+      _modalPausedContinuousVoice = false;
+      setTimeout(() => {
+        if (currentPageName === "home" && continuousVadEnabled && ContinuousVoiceEngine.state === "PAUSED") {
+          ContinuousVoiceEngine.arm().catch(() => {});
+        }
+      }, 150);
+    }
+  }
+
   // Supplier modal listeners
   const modalSupplier = document.getElementById("modal-supplier");
   const formCreateSupplier = document.getElementById("form-create-supplier");
-  document.getElementById("btn-dash-add-supplier")?.addEventListener("click", () => modalSupplier?.classList.remove("hidden"));
-  document.getElementById("btn-close-supplier")?.addEventListener("click", () => { clearActiveFormWorkflow(); modalSupplier?.classList.add("hidden"); });
-  document.getElementById("btn-cancel-supplier")?.addEventListener("click", () => { clearActiveFormWorkflow(); modalSupplier?.classList.add("hidden"); });
+  document.getElementById("btn-dash-add-supplier")?.addEventListener("click", () => _openFormModal(modalSupplier));
+  document.getElementById("btn-close-supplier")?.addEventListener("click", () => _closeFormModal(modalSupplier));
+  document.getElementById("btn-cancel-supplier")?.addEventListener("click", () => _closeFormModal(modalSupplier));
   formCreateSupplier?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = document.getElementById("supp-input-name").value.trim();
@@ -1090,8 +1114,7 @@ document.addEventListener("DOMContentLoaded", () => {
         alert(`Error: ${err.detail}`);
         return;
       }
-      clearActiveFormWorkflow();
-      modalSupplier?.classList.add("hidden");
+      _closeFormModal(modalSupplier);
       formCreateSupplier.reset();
       showGlobalVoiceBanner("Saved", `Supplier ${name} saved.`);
     } catch (err) {
@@ -1100,10 +1123,10 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // Modal listeners (header + dashboard quick actions)
-  if (btnNewPO) btnNewPO.addEventListener("click", () => modalPO.classList.remove("hidden"));
-  document.getElementById("btn-dash-add-po")?.addEventListener("click", () => modalPO.classList.remove("hidden"));
-  if (btnCloseModal) btnCloseModal.addEventListener("click", () => { clearActiveFormWorkflow(); modalPO.classList.add("hidden"); });
-  if (btnCancelPO) btnCancelPO.addEventListener("click", () => { clearActiveFormWorkflow(); modalPO.classList.add("hidden"); });
+  if (btnNewPO) btnNewPO.addEventListener("click", () => _openFormModal(modalPO));
+  document.getElementById("btn-dash-add-po")?.addEventListener("click", () => _openFormModal(modalPO));
+  if (btnCloseModal) btnCloseModal.addEventListener("click", () => _closeFormModal(modalPO));
+  if (btnCancelPO) btnCancelPO.addEventListener("click", () => _closeFormModal(modalPO));
   if (btnAddPORow) btnAddPORow.addEventListener("click", addPORow);
   if (formCreatePO) formCreatePO.addEventListener("submit", handleCreatePO);
 
@@ -1122,10 +1145,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const invItemsListEl = document.getElementById("inv-items-list");
 
   if (modalInvoice && (btnNewInvoice || btnDashAddInvoice)) {
-    if (btnNewInvoice) btnNewInvoice.addEventListener("click", () => modalInvoice.classList.remove("hidden"));
-    if (btnDashAddInvoice) btnDashAddInvoice.addEventListener("click", () => modalInvoice.classList.remove("hidden"));
-    btnCloseInvoice.addEventListener("click", () => { clearActiveFormWorkflow(); modalInvoice.classList.add("hidden"); });
-    btnCancelInvoice.addEventListener("click", () => { clearActiveFormWorkflow(); modalInvoice.classList.add("hidden"); });
+    if (btnNewInvoice) btnNewInvoice.addEventListener("click", () => _openFormModal(modalInvoice));
+    if (btnDashAddInvoice) btnDashAddInvoice.addEventListener("click", () => _openFormModal(modalInvoice));
+    btnCloseInvoice.addEventListener("click", () => _closeFormModal(modalInvoice));
+    btnCancelInvoice.addEventListener("click", () => _closeFormModal(modalInvoice));
     btnAddInvRow.addEventListener("click", () => {
       const div = document.createElement("div");
       div.className = "po-item-row";
@@ -1282,7 +1305,6 @@ function handleVoiceUiAction(action) {
   if (action === "take_photo") {
     openInAppCamera("evidence");
   } else if (action === "scan_invoice") {
-    document.getElementById("modal-invoice")?.classList.remove("hidden");
     openInAppCamera("invoice");
   } else if (action === "send_whatsapp") {
     const shareBtn = document.getElementById("btn-share-evidence-whatsapp");
@@ -2867,7 +2889,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (heroScanBtn) {
     heroScanBtn.addEventListener("click", () => {
-      document.getElementById("modal-invoice")?.classList.remove("hidden");
       openInAppCamera("invoice");
     });
   }
@@ -2889,7 +2910,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (dashScanBtn) {
     dashScanBtn.addEventListener("click", () => {
-      document.getElementById("modal-invoice")?.classList.remove("hidden");
       openInAppCamera("invoice");
     });
   }
@@ -2911,6 +2931,7 @@ document.addEventListener("DOMContentLoaded", () => {
       clearTimeout(timeoutId);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
+        _openFormModal(document.getElementById("modal-invoice"));
         if (invScanStatus) invScanStatus.textContent = `Scan unavailable: ${err.detail || res.status}`;
         invScanRetryRow?.classList.remove("hidden");
         return;
@@ -2953,11 +2974,14 @@ document.addEventListener("DOMContentLoaded", () => {
             const injData = await injRes.json();
             document.getElementById("modal-invoice")?.classList.add("hidden");
             renderCopilotResponse(injData);
+            return;
           }
         } catch (e) {}
       }
+      _openFormModal(document.getElementById("modal-invoice"));
     } catch (e) {
       clearTimeout(timeoutId);
+      _openFormModal(document.getElementById("modal-invoice"));
       if (invScanStatus) {
         invScanStatus.textContent = e?.name === "AbortError"
           ? "Scan timed out (15s) — tap Retry or enter fields manually."
@@ -3533,7 +3557,6 @@ function renderCopilotResponse(data) {
 
   if (data.ui_command === "open_invoice_scan") {
     _copilotScanMode = true;
-    document.getElementById("modal-invoice")?.classList.remove("hidden");
     openInAppCamera("invoice");
   } else if (data.ui_command === "open_evidence_camera") {
     openInAppCamera("evidence");
@@ -3750,6 +3773,22 @@ class _ContinuousVoiceEngine {
     const msg = msgMap[this.state] || msgMap.PAUSED;
     if (onbStatus && this.state !== "PROCESSING") onbStatus.textContent = msg;
     if (copLabel) copLabel.textContent = msg;
+
+    // Sync topbar Global Mic Pill with ContinuousVoiceEngine when on Home
+    if (currentPageName === "home" && !globalCommandModeActive && !activeFormWorkflowId) {
+      const globalBtn = document.getElementById("global-mic-btn");
+      const globalLbl = document.getElementById("global-mic-state-label");
+      const gStateMap = {
+        ARMED: ["listening", "Hands-free"],
+        CAPTURING: ["listening", "Hearing..."],
+        PROCESSING: ["processing", "Thinking..."],
+        SPEAKING: ["speaking", "Speaking"],
+        PAUSED: ["idle", "Idle"],
+      };
+      const [gState, gText] = gStateMap[this.state] || gStateMap.PAUSED;
+      if (globalBtn) globalBtn.setAttribute("data-global-state", gState);
+      if (globalLbl) globalLbl.textContent = gText;
+    }
   }
 
   async arm() {
