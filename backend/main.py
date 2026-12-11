@@ -27,7 +27,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from backend.database import (
-    init_db, seed_demo_data_if_empty, get_db, Supplier, PurchaseOrder, POItem,
+    init_db, seed_demo_data_if_empty, get_db, is_db_ready, get_db_init_error,
+    Supplier, PurchaseOrder, POItem,
     SupplierInvoice, InvoiceItem, GoodsReceivedNote, GRNItem, VoiceAuditLog, EvidencePhoto
 )
 from backend.forensic_service import (
@@ -70,8 +71,8 @@ from backend.voice_orchestrator import (
 from backend.tts_service import synthesize_speech_mp3
 
 # Initialize Database (supports isolated DATABASE_URL for tests while preserving production DB)
-engine, SessionLocal = init_db(os.getenv("DATABASE_URL") or "sqlite:///truth_checker.db")
-if not os.getenv("DISABLE_DEMO_SEED"):
+engine, SessionLocal = init_db(os.getenv("DATABASE_URL"))
+if is_db_ready() and not os.getenv("DISABLE_DEMO_SEED"):
     seed_demo_data_if_empty(SessionLocal)
 
 MAX_MULTIPART_OVERHEAD = 64 * 1024  # 64 KB multipart headers/form fields
@@ -224,11 +225,16 @@ class DisputeStatusUpdate(BaseModel):
 @app.get("/health")
 def root_health_check():
     db_backend = "postgres" if engine.dialect.name.startswith("postgres") else "sqlite"
-    return {
+    payload = {
         "status": "ok",
         "db": db_backend,
+        "db_ready": is_db_ready(),
         "sarvam_configured": bool(is_sarvam_configured()),
     }
+    err = get_db_init_error()
+    if err:
+        payload["db_error"] = err
+    return payload
 
 
 @app.get("/api/health")

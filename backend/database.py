@@ -319,6 +319,17 @@ def seed_demo_data_if_empty(SessionLocal, db_session=None) -> bool:
 
 
 _SessionLocal = None
+_DB_READY = False
+_DB_INIT_ERROR: Optional[str] = None
+_db_logger = logging.getLogger("sdtc.database")
+
+
+def is_db_ready() -> bool:
+    return _DB_READY
+
+
+def get_db_init_error() -> Optional[str]:
+    return _DB_INIT_ERROR
 
 
 def get_db():
@@ -331,16 +342,37 @@ def get_db():
         db.close()
 
 
+def _pick_postgres_driver() -> str:
+    """Return an installed SQLAlchemy Postgres driver name ('psycopg2' or 'psycopg')."""
+    import importlib.util
+    if importlib.util.find_spec("psycopg2") is not None:
+        return "psycopg2"
+    if importlib.util.find_spec("psycopg") is not None:
+        return "psycopg"
+    return "psycopg2"
+
+
 def _normalize_database_url(raw_url: Optional[str]) -> str:
-    """Resolve DATABASE_URL, normalizing legacy postgres:// URIs for SQLAlchemy 2.x."""
-    db_url = (raw_url or "").strip() or os.getenv("DATABASE_URL", "").strip() or "sqlite:///truth_checker.db"
+    """Resolve DATABASE_URL, stripping quotes/whitespace and selecting an installed Postgres driver."""
+    import importlib.util
+    candidate = (raw_url if raw_url is not None else os.getenv("DATABASE_URL", "")) or ""
+    db_url = candidate.strip().strip('"').strip("'").strip()
+    if not db_url:
+        db_url = os.getenv("DATABASE_URL", "").strip().strip('"').strip("'").strip()
+    if not db_url:
+        db_url = "sqlite:///truth_checker.db"
     if db_url.startswith("postgres://"):
         db_url = "postgresql://" + db_url[len("postgres://"):]
+    if db_url.startswith("postgresql+psycopg://") and importlib.util.find_spec("psycopg") is None:
+        if importlib.util.find_spec("psycopg2") is not None:
+            db_url = "postgresql+psycopg2://" + db_url[len("postgresql+psycopg://"):]
+    elif db_url.startswith("postgresql://"):
+        db_url = f"postgresql+{_pick_postgres_driver()}://" + db_url[len("postgresql://"):]
     return db_url
 
 
 def init_db(db_path: Optional[str] = None):
-    global _SessionLocal
+    global _SessionLocal, _DB_READY, _DB_INIT_ERROR
     db_url = _normalize_database_url(db_path)
     if db_url.startswith("sqlite:///") and ":memory:" not in db_url:
         fs_path = db_url[len("sqlite:///"):]
@@ -352,9 +384,47 @@ def init_db(db_path: Optional[str] = None):
     engine_kwargs = {"connect_args": connect_args}
     if not is_sqlite:
         engine_kwargs["pool_pre_ping"] = True
-    engine = create_engine(db_url, **engine_kwargs)
-    Base.metadata.create_all(bind=engine)
-    _ensure_schema_migrations(engine)
+        engine_kwargs["pool_recycle"] = 300
+
+    try:
+        engine = create_engine(db_url, **engine_kwargs)
+    except Exception as exc:
+        _DB_READY = False
+        _DB_INIT_ERROR = str(exc)
+        _db_logger.exception("Failed to create SQLAlchemy engine for %s", db_url.split("@")[-1])
+        if is_sqlite:
+            raise
+        # Keep app bootable so /health can report db_ready=false cleanly
+        engine = create_engine("sqlite:///truth_checker_fallback.db", connect_args={"check_same_thread": False})
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        if _SessionLocal is None:
+            _SessionLocal = SessionLocal
+        return engine, SessionLocal
+
+    max_attempts = 1 if is_sqlite else 3
+    for attempt in range(1, max_attempts + 1):
+        try:
+            Base.metadata.create_all(bind=engine)
+            _ensure_schema_migrations(engine)
+            _DB_READY = True
+            _DB_INIT_ERROR = None
+            break
+        except Exception as exc:
+            _DB_READY = False
+            _DB_INIT_ERROR = str(exc)
+            _db_logger.warning(
+                "Database init attempt %d/%d failed (%s): %s",
+                attempt,
+                max_attempts,
+                engine.dialect.name,
+                exc,
+            )
+            if attempt < max_attempts:
+                import time
+                time.sleep(1.5)
+            elif is_sqlite:
+                raise
+
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     if _SessionLocal is None:
         _SessionLocal = SessionLocal
