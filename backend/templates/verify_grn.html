@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GRN Verification · {{ grn_number }} | Supplier Delivery Truth Checker</title>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --cobalt: #1d4ed8;
+      --cobalt-dark: #1e40af;
+      --danger: #b91c1c;
+      --danger-bg: #fef2f2;
+      --danger-border: #fecaca;
+      --success: #15803d;
+      --success-bg: #f0fdf4;
+      --success-border: #bbf7d0;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 720px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    .header-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .eyebrow {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cobalt);
+      margin-bottom: 4px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+    }
+    .sub {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border: 1px solid transparent;
+    }
+    .status-PENDING { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
+    .status-ACKNOWLEDGED { background: var(--success-bg); color: var(--success); border-color: var(--success-border); }
+    .status-CONTESTED { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-border); }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .meta-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .meta-value {
+      font-size: 14px;
+      font-weight: 600;
+      word-break: break-word;
+    }
+    .dispute-banner {
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .dispute-banner.clean {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+    }
+    .dispute-amount {
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--danger);
+    }
+    .dispute-banner.clean .dispute-amount {
+      color: var(--success);
+    }
+    .section-title {
+      margin: 0 0 10px;
+      font-size: 14px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .table-wrap {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      padding: 8px 6px;
+      border-bottom: 1px solid var(--border);
+      text-align: right;
+    }
+    th:first-child, td:first-child {
+      text-align: left;
+    }
+    th {
+      font-size: 11px;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .hash-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      word-break: break-all;
+      color: #1e293b;
+    }
+    .evidence-img {
+      width: 100%;
+      max-height: 360px;
+      object-fit: contain;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+    }
+    .statutory-box {
+      background: #f8fafc;
+      border-left: 4px solid var(--cobalt);
+      border-radius: 6px;
+      padding: 12px 14px;
+      font-size: 13px;
+      color: #1e293b;
+    }
+    .statutory-box strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--cobalt-dark);
+    }
+    .actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    @media (max-width: 520px) {
+      .actions { grid-template-columns: 1fr; }
+      .meta-grid { grid-template-columns: 1fr; }
+    }
+    .btn {
+      appearance: none;
+      border: 0;
+      border-radius: 10px;
+      padding: 14px 16px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.15s ease, transform 0.1s ease;
+    }
+    .btn:active { transform: scale(0.99); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-ack {
+      background: var(--success);
+      color: #ffffff;
+    }
+    .btn-contest {
+      background: #ffffff;
+      color: var(--danger);
+      border: 1.5px solid var(--danger);
+    }
+    .feedback {
+      margin-top: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <section class="card">
+      <div class="header-top">
+        <div>
+          <div class="eyebrow">Tamper-Evident Delivery Proof</div>
+          <h1>{{ grn_number }}</h1>
+          <p class="sub">Recorded at {{ ist_timestamp }}</p>
+        </div>
+        <span id="ack-pill" class="status-pill status-{{ supplier_ack_status }}">{{ supplier_ack_status }}</span>
+      </div>
+
+      <div class="meta-grid">
+        <div>
+          <div class="meta-label">Supplier</div>
+          <div class="meta-value">{{ supplier_name }}</div>
+        </div>
+        <div>
+          <div class="meta-label">Invoice / Reference #</div>
+          <div class="meta-value">{{ invoice_number }}</div>
+        </div>
+        <div>
+          <div class="meta-label">Receiver</div>
+          <div class="meta-value">{{ receiver_name }}</div>
+        </div>
+        <div>
+          <div class="meta-label">Supplier Response Time</div>
+          <div id="ack-time" class="meta-value">{{ supplier_ack_at_display }}</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="dispute-banner {% if total_discrepancy_value <= 0 %}clean{% endif %}">
+      <div>
+        <div class="meta-label">{% if total_discrepancy_value > 0 %}Total Disputed Value{% else %}Delivery Status{% endif %}</div>
+        <div style="font-size: 13px; color: var(--muted);">Accepted Value: ₹{{ "%.2f"|format(total_accepted_value) }}</div>
+      </div>
+      <div class="dispute-amount">₹{{ "%.2f"|format(total_discrepancy_value) }}</div>
+    </section>
+
+    <section class="card">
+      <h2 class="section-title">Line-Item Reconciliation</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th>Billed</th>
+              <th>Received</th>
+              <th>Short</th>
+              <th>Damaged</th>
+              <th>Accepted</th>
+              <th>Disputed ₹</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in items %}
+            <tr>
+              <td><strong>{{ item.item_name }}</strong> ({{ item.unit }})</td>
+              <td>{{ "%g"|format(item.invoiced_qty) }}</td>
+              <td>{{ "%g"|format(item.received_qty) }}</td>
+              <td>{{ "%g"|format(item.missing_qty) }}</td>
+              <td>{{ "%g"|format(item.damaged_qty) }}</td>
+              <td>{{ "%g"|format(item.accepted_qty) }}</td>
+              <td>₹{{ "%.2f"|format(item.discrepancy_cost) }}</td>
+            </tr>
+            {% else %}
+            <tr>
+              <td colspan="7" style="text-align:center; color: var(--muted);">No line items recorded.</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="section-title">SHA-256 Integrity Fingerprint</h2>
+      <div class="hash-box">{{ evidence_sha256 or "Pending evidence upload" }}</div>
+    </section>
+
+    <section class="card">
+      <h2 class="section-title">Stamped Dock Evidence Photo</h2>
+      {% if evidence_image_src %}
+      <img class="evidence-img" src="{{ evidence_image_src }}" alt="Stamped dock evidence photo for {{ grn_number }}" />
+      {% else %}
+      <p class="sub">No dock evidence photo has been attached to this GRN yet.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <div class="statutory-box">
+        <strong>MSMED Act Sec 2(b) — Formal Written Discrepancy Objection</strong>
+        Pursuant to Section 2(b) of the Micro, Small and Medium Enterprises Development Act, 2006, this
+        tamper-evident record constitutes a formal written objection raised within 15 days of delivery
+        regarding the quantities and/or condition noted above. Deemed acceptance under Section 2(b) does
+        not apply to the disputed sum of ₹{{ "%.2f"|format(total_discrepancy_value) }} pending Credit Note
+        issuance or formal resolution.
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="section-title">Supplier Verification Action</h2>
+      <div class="actions">
+        <button id="btn-ack" class="btn btn-ack" type="button" onclick="respondToClaim('ACKNOWLEDGED')">
+          Acknowledge &amp; Issue Credit Note
+        </button>
+        <button id="btn-contest" class="btn btn-contest" type="button" onclick="respondToClaim('CONTESTED')">
+          Contest Claim
+        </button>
+      </div>
+      <div id="respond-feedback" class="feedback"></div>
+    </section>
+  </main>
+
+  <script>
+    async function respondToClaim(status) {
+      const ackBtn = document.getElementById("btn-ack");
+      const contestBtn = document.getElementById("btn-contest");
+      const pill = document.getElementById("ack-pill");
+      const ackTime = document.getElementById("ack-time");
+      const feedback = document.getElementById("respond-feedback");
+      ackBtn.disabled = true;
+      contestBtn.disabled = true;
+      try {
+        const res = await fetch("/api/verify/{{ grn_id }}/respond", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || "Failed to record response");
+        }
+        pill.textContent = data.supplier_ack_status;
+        pill.className = "status-pill status-" + data.supplier_ack_status;
+        ackTime.textContent = data.supplier_ack_at_ist || data.supplier_ack_at || "Recorded";
+        feedback.style.display = "block";
+        feedback.style.color = data.supplier_ack_status === "ACKNOWLEDGED" ? "#15803d" : "#b91c1c";
+        feedback.textContent = "Response recorded: " + data.supplier_ack_status;
+      } catch (err) {
+        feedback.style.display = "block";
+        feedback.style.color = "#b91c1c";
+        feedback.textContent = err.message || "Network error";
+        ackBtn.disabled = false;
+        contestBtn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>

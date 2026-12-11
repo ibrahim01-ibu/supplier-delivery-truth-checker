@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: supplier-delivery-truth-checker
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: ASR_PROVIDER
+        value: sarvam
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: SARVAM_LANGUAGE_CODE
+        value: unknown
+      - key: GROQ_API_KEY
+        sync: false

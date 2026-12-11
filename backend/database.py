@@ -105,6 +105,10 @@ class GoodsReceivedNote(Base):
     total_accepted_value = Column(Float, nullable=False, default=0.0)
     total_discrepancy_value = Column(Float, nullable=False, default=0.0)
     notes = Column(Text, nullable=True)
+    evidence_sha256 = Column(String(64), nullable=True)
+    supplier_ack_status = Column(String(20), default="PENDING")
+    supplier_ack_at = Column(DateTime, nullable=True)
+    evidence_data_url = Column(Text, nullable=True)
 
     supplier = relationship("Supplier", back_populates="grns")
     purchase_order = relationship("PurchaseOrder", back_populates="grns")
@@ -167,6 +171,8 @@ class VoiceAuditLog(Base):
 
 def _ensure_schema_migrations(engine):
     """Idempotently adds new columns to existing SQLite tables if upgrading in place."""
+    if engine.dialect.name != "sqlite":
+        return
     audit_cols = [
         ("normalized_transcript", "TEXT"),
         ("asr_engine", "VARCHAR(50)"),
@@ -216,6 +222,17 @@ def _ensure_schema_migrations(engine):
             conn.exec_driver_sql("ALTER TABLE goods_received_notes__migrated RENAME TO goods_received_notes")
             conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_goods_received_notes_grn_number ON goods_received_notes (grn_number)")
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+        existing_grn = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(goods_received_notes)").fetchall()}
+        grn_new_cols = [
+            ("evidence_sha256", "VARCHAR(64)"),
+            ("supplier_ack_status", "VARCHAR(20) DEFAULT 'PENDING'"),
+            ("supplier_ack_at", "DATETIME"),
+            ("evidence_data_url", "TEXT"),
+        ]
+        for col_name, col_type in grn_new_cols:
+            if col_name not in existing_grn:
+                conn.exec_driver_sql(f"ALTER TABLE goods_received_notes ADD COLUMN {col_name} {col_type}")
         conn.commit()
 
 
@@ -301,14 +318,44 @@ def seed_demo_data_if_empty(SessionLocal, db_session=None) -> bool:
             db.close()
 
 
-def init_db(db_path: str = "sqlite:///./truth_checker.db"):
-    if db_path.startswith("sqlite:///") and ":memory:" not in db_path:
-        fs_path = db_path[len("sqlite:///"):]
+_SessionLocal = None
+
+
+def get_db():
+    if _SessionLocal is None:
+        raise RuntimeError("Database not initialized. Call init_db() first.")
+    db = _SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def _normalize_database_url(raw_url: Optional[str]) -> str:
+    """Resolve DATABASE_URL, normalizing legacy postgres:// URIs for SQLAlchemy 2.x."""
+    db_url = (raw_url or "").strip() or os.getenv("DATABASE_URL", "").strip() or "sqlite:///truth_checker.db"
+    if db_url.startswith("postgres://"):
+        db_url = "postgresql://" + db_url[len("postgres://"):]
+    return db_url
+
+
+def init_db(db_path: Optional[str] = None):
+    global _SessionLocal
+    db_url = _normalize_database_url(db_path)
+    if db_url.startswith("sqlite:///") and ":memory:" not in db_url:
+        fs_path = db_url[len("sqlite:///"):]
         parent_dir = os.path.dirname(fs_path)
         if parent_dir:
             os.makedirs(parent_dir, exist_ok=True)
-    engine = create_engine(db_path, connect_args={"check_same_thread": False})
+    is_sqlite = db_url.startswith("sqlite")
+    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    engine_kwargs = {"connect_args": connect_args}
+    if not is_sqlite:
+        engine_kwargs["pool_pre_ping"] = True
+    engine = create_engine(db_url, **engine_kwargs)
     Base.metadata.create_all(bind=engine)
     _ensure_schema_migrations(engine)
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    if _SessionLocal is None:
+        _SessionLocal = SessionLocal
     return engine, SessionLocal

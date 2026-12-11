@@ -27,9 +27,15 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from backend.database import (
-    init_db, seed_demo_data_if_empty, Supplier, PurchaseOrder, POItem,
+    init_db, seed_demo_data_if_empty, get_db, Supplier, PurchaseOrder, POItem,
     SupplierInvoice, InvoiceItem, GoodsReceivedNote, GRNItem, VoiceAuditLog, EvidencePhoto
 )
+from backend.forensic_service import (
+    verify_router,
+    compute_evidence_sha256,
+    format_ist_timestamp,
+)
+from backend.export_service import export_router
 from backend.receiving_state_machine import ReceivingSession, SessionState
 from backend.reconciliation import reconcile_delivery, round_currency
 from backend.grn_report import generate_grn_html
@@ -64,16 +70,9 @@ from backend.voice_orchestrator import (
 from backend.tts_service import synthesize_speech_mp3
 
 # Initialize Database (supports isolated DATABASE_URL for tests while preserving production DB)
-engine, SessionLocal = init_db(os.getenv("DATABASE_URL", "sqlite:///truth_checker.db"))
+engine, SessionLocal = init_db(os.getenv("DATABASE_URL") or "sqlite:///truth_checker.db")
 if not os.getenv("DISABLE_DEMO_SEED"):
     seed_demo_data_if_empty(SessionLocal)
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 MAX_MULTIPART_OVERHEAD = 64 * 1024  # 64 KB multipart headers/form fields
 MAX_REQUEST_BODY_BYTES = MAX_AUDIO_BYTES + MAX_MULTIPART_OVERHEAD
@@ -221,6 +220,16 @@ class DisputeStatusUpdate(BaseModel):
     dispute_status: str
 
 # ----------------- Core Routes -----------------
+
+@app.get("/health")
+def root_health_check():
+    db_backend = "postgres" if engine.dialect.name.startswith("postgres") else "sqlite"
+    return {
+        "status": "ok",
+        "db": db_backend,
+        "sarvam_configured": bool(is_sarvam_configured()),
+    }
+
 
 @app.get("/api/health")
 def health_check():
@@ -1189,6 +1198,9 @@ def list_grns(db: Session = Depends(get_db)):
             "dispute_status": g.dispute_status or ("OPEN" if (g.total_discrepancy_value or 0) > 0 else "NONE"),
             "total_accepted_value": g.total_accepted_value,
             "total_discrepancy_value": g.total_discrepancy_value,
+            "evidence_sha256": g.evidence_sha256,
+            "supplier_ack_status": g.supplier_ack_status or "PENDING",
+            "verify_url": f"/verify/{g.id}",
             "received_date": g.received_date.strftime("%d-%b-%Y %I:%M %p") if g.received_date else "",
             "evidence_photos": [
                 {
@@ -1239,11 +1251,38 @@ async def upload_grn_evidence_photo(
     evidence_dir = Path(os.getenv("EVIDENCE_DIR", "data/evidence"))
     evidence_dir.mkdir(parents=True, exist_ok=True)
     photo_id = str(uuid.uuid4())
-    ext = ".jpg" if "jpeg" in (file.content_type or "").lower() or "jpg" in (file.filename or "").lower() else ".png"
+    is_jpeg = "jpeg" in (file.content_type or "").lower() or "jpg" in (file.filename or "").lower()
+    ext = ".jpg" if is_jpeg else ".png"
+    mime_type = "image/jpeg" if is_jpeg else "image/png"
     out_path = evidence_dir / f"{photo_id}{ext}"
     out_path.write_bytes(raw_bytes)
 
-    cap_ts = captured_at or datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    cap_ts = captured_at or format_ist_timestamp()
+    invoice_number = (
+        grn.invoice.invoice_number
+        if grn.invoice
+        else (grn.purchase_order.po_number if grn.purchase_order else "N/A")
+    )
+    total_received = sum(float(it.received_qty or 0.0) for it in (grn.items or []))
+    total_damaged = sum(float(it.damaged_qty or 0.0) for it in (grn.items or []))
+    disputed_val = float(grn.total_discrepancy_value or 0.0)
+
+    forensic_sha256 = compute_evidence_sha256(
+        grn_id=grn.id,
+        invoice_number=invoice_number,
+        received_qty=total_received,
+        damaged_qty=total_damaged,
+        disputed_value=disputed_val,
+        evidence_image_bytes=raw_bytes,
+        ist_timestamp=cap_ts,
+    )
+    data_url = f"data:{mime_type};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+
+    grn.evidence_sha256 = forensic_sha256
+    grn.evidence_data_url = data_url
+    grn.supplier_ack_status = "PENDING"
+    grn.supplier_ack_at = None
+
     ev = EvidencePhoto(
         id=photo_id,
         grn_id=grn.id,
@@ -1258,6 +1297,10 @@ async def upload_grn_evidence_photo(
         "id": ev.id,
         "grn_id": ev.grn_id,
         "sha256_hash": ev.sha256_hash,
+        "evidence_sha256": grn.evidence_sha256,
+        "evidence_data_url": grn.evidence_data_url,
+        "supplier_ack_status": grn.supplier_ack_status,
+        "verify_url": f"/verify/{grn.id}",
         "recorded_by": ev.recorded_by,
         "captured_at": ev.captured_at,
         "url": f"/api/evidence/{ev.id}",
@@ -1859,6 +1902,9 @@ async def copilot_audio_endpoint(request: Request, db: Session = Depends(get_db)
         dry_run=dry_run,
     )
 
+
+app.include_router(verify_router)
+app.include_router(export_router)
 
 # ----------------- Static Frontend Mount -----------------
 static_dir = os.path.join(os.path.dirname(__file__), "..", "frontend")

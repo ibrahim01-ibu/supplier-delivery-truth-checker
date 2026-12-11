@@ -997,6 +997,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const grnNum = reportIframe?.getAttribute("data-grn-number") || grnId;
     downloadGRNReport(grnId, grnNum);
   });
+  document.getElementById("btn-export-report-erp")?.addEventListener("click", () => {
+    const grnId = reportIframe?.getAttribute("data-grn-id") || currentGRNId;
+    const grnNum = reportIframe?.getAttribute("data-grn-number") || grnId;
+    if (grnId) exportGRNPackage(grnId, grnNum);
+  });
 
   if (btnToggleText && textFallbackRowEl) {
     btnToggleText.addEventListener("click", () => {
@@ -2208,6 +2213,11 @@ function processStateUpdate(data) {
   if (data.grn_id) {
     currentGRNId = data.grn_id;
     btnViewGRN.classList.remove("hidden");
+    const exportBtn = document.getElementById("btn-export-erp-current");
+    if (exportBtn) {
+      exportBtn.disabled = false;
+      exportBtn.title = "Export TallyPrime XML & Zoho/RazorpayX AP JSON";
+    }
     loadGRNHistory();
   }
 
@@ -2365,6 +2375,7 @@ async function loadGRNHistory() {
         <td data-label="Action">
           <div class="grn-action-group">
             <button class="btn btn-sm btn-secondary" type="button" onclick="viewSpecificGRN('${g.id}', '${g.grn_number}')">View GRN</button>
+            <button class="btn btn-sm btn-ghost" type="button" onclick="exportGRNPackage('${g.id}', '${g.grn_number}')">Export Tally / AP JSON</button>
             <button class="btn btn-sm btn-ghost" type="button" onclick="downloadGRNReport('${g.id}', '${g.grn_number}')">Download</button>
             <button class="btn btn-sm btn-ghost" type="button" onclick="printSpecificGRN('${g.id}', '${g.grn_number}')">Print</button>
           </div>
@@ -2379,6 +2390,8 @@ async function loadGRNHistory() {
 
 window.viewSpecificGRN = function(grnId, grnNumber = "") {
   currentGRNId = grnId;
+  const exportBtn = document.getElementById("btn-export-erp-current");
+  if (exportBtn) exportBtn.disabled = !grnId;
   reportIframe.setAttribute("data-grn-id", grnId);
   reportIframe.setAttribute("data-grn-number", grnNumber || grnId);
   reportIframe.src = `/api/grns/${grnId}/html`;
@@ -2389,6 +2402,30 @@ window.printSpecificGRN = function(grnId, grnNumber = "") {
   setTimeout(() => { try { reportIframe.contentWindow.print(); } catch (e) {} }, 450);
 };
 window.downloadGRNReport = downloadGRNReport;
+
+function _triggerExportDownload(url, filename) {
+  const a = document.createElement("a");
+  a.href = url;
+  if (filename) a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+function exportGRNPackage(grnId, grnNumber = "") {
+  if (!grnId) return;
+  const safeRef = String(grnNumber || grnId).replace(/[^A-Za-z0-9_-]/g, "_");
+  const encodedId = encodeURIComponent(grnId);
+  _triggerExportDownload(`/api/grns/${encodedId}/export?format=tally_xml`, `${safeRef}_tally.xml`);
+  setTimeout(() => {
+    _triggerExportDownload(`/api/grns/${encodedId}/export?format=zoho_json`, `${safeRef}_zoho_ap.json`);
+  }, 150);
+  if (typeof showGlobalVoiceBanner === "function") {
+    showGlobalVoiceBanner("ERP Export", `Downloaded Tally XML & AP JSON for ${grnNumber || grnId}.`);
+  }
+}
+window.exportGRNPackage = exportGRNPackage;
 
 function addPORow() {
   const div = document.createElement("div");
@@ -2473,6 +2510,8 @@ function _resetEvidenceState() {
   latestEvidenceFilename = "sdtc_evidence.jpg";
   const shareBtn = document.getElementById("btn-share-evidence-whatsapp");
   if (shareBtn) shareBtn.disabled = true;
+  const exportBtn = document.getElementById("btn-export-erp-current");
+  if (exportBtn) exportBtn.disabled = !currentGRNId;
   document.getElementById("evidence-preview-row")?.classList.add("hidden");
   const metaTxt = document.getElementById("evidence-meta-text");
   if (metaTxt) metaTxt.textContent = "";
@@ -2580,7 +2619,10 @@ function _buildWhatsAppSummaryText() {
   const disc = document.getElementById("debit-amount")?.textContent || "₹0.00";
   const reason = document.getElementById("debit-reason")?.textContent || "";
   const ts = latestEvidenceTimestamp || _formatISTTimestamp();
-  return `SDTC Commercial Discrepancy Memo\nSupplier: ${supp}\nRef: ${ref}\nDisputed Value: ${disc}\nDetails: ${reason}\nRecorded: ${ts}`;
+  const verifyLine = currentGRNId
+    ? `\nVerify & Respond: ${window.location.origin}/verify/${encodeURIComponent(currentGRNId)}`
+    : "";
+  return `SDTC Commercial Discrepancy Memo\nSupplier: ${supp}\nRef: ${ref}\nDisputed Value: ${disc}\nDetails: ${reason}\nRecorded: ${ts}${verifyLine}`;
 }
 
 function _updateUnitMathCardUI() {
@@ -3123,6 +3165,10 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  document.getElementById("btn-export-erp-current")?.addEventListener("click", () => {
+    if (currentGRNId) exportGRNPackage(currentGRNId);
+  });
+
   // 4. Supplier Reliability Card & Post-Share Scorecard Jump
   document.getElementById("sup-rel-select")?.addEventListener("change", loadSupplierReliabilityCard);
   document.getElementById("btn-view-supplier-scorecard")?.addEventListener("click", async () => {
@@ -3440,7 +3486,9 @@ function renderCopilotResponse(data) {
       openInAppCamera("evidence");
     });
     card.querySelector(".copilot-wa-btn")?.addEventListener("click", () => {
-      const txt = encodeURIComponent(`SDTC Discrepancy Memo ${c.grn_number || ""}\nSupplier: ${c.supplier_name || ""}\nDisputed: ₹${Number(c.total_discrepancy_value || 0).toFixed(2)}`);
+      const grnId = c.grn_id || currentGRNId;
+      const verifyLine = grnId ? `\nVerify & Respond: ${window.location.origin}/verify/${encodeURIComponent(grnId)}` : "";
+      const txt = encodeURIComponent(`SDTC Discrepancy Memo ${c.grn_number || ""}\nSupplier: ${c.supplier_name || ""}\nDisputed: ₹${Number(c.total_discrepancy_value || 0).toFixed(2)}${verifyLine}`);
       window.open(`https://wa.me/?text=${txt}`, "_blank", "noopener");
     });
     stream.appendChild(card);

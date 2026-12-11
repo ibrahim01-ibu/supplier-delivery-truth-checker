@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Supplier Delivery Truth Checker</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="style.css?v=20261208b" />
+  <link rel="stylesheet" href="style.css?v=20261209a" />
 </head>
 <body>
   <div id="app-root">
@@ -512,6 +512,7 @@
                   <button type="button" id="btn-capture-evidence" class="btn btn-sm btn-secondary">Capture Evidence Photo</button>
                   <button type="button" id="btn-share-evidence-whatsapp" class="btn btn-sm btn-primary" disabled title="Capture an evidence photo or complete a GRN first">Share Evidence + Message</button>
                   <button type="button" id="btn-whatsapp-text-fallback" class="btn btn-sm btn-ghost">Open WhatsApp (Text)</button>
+                  <button type="button" id="btn-export-erp-current" class="btn btn-sm btn-ghost" disabled title="Complete or select a GRN first">Export Tally / AP JSON</button>
                   <button type="button" id="btn-view-supplier-scorecard" class="btn btn-sm btn-secondary">View Supplier Risk Scorecard →</button>
                 </div>
                 <div class="evidence-preview-row hidden" id="evidence-preview-row">
@@ -1005,6 +1006,7 @@
         <div class="modal-header">
           <h3 id="modal-report-title">GRN and discrepancy verification</h3>
           <div class="report-modal-actions">
+            <button id="btn-export-report-erp" class="btn btn-sm btn-secondary" type="button">Export Tally / AP JSON</button>
             <button id="btn-download-report" class="btn btn-sm btn-ghost" type="button">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               Download
@@ -1048,8 +1050,8 @@
     </div>
   </div>
 
-  <script src="vendor/gsap.min.js?v=20261208b"></script>
-  <script src="motion.js?v=20261208b"></script>
-  <script src="app.js?v=20261208b"></script>
+  <script src="vendor/gsap.min.js?v=20261209a"></script>
+  <script src="motion.js?v=20261209a"></script>
+  <script src="app.js?v=20261209a"></script>
 </body>
 </html>
