@@ -536,7 +536,18 @@ async def process_copilot_turn(
     t_nlu0 = time.perf_counter()
     plan = None
     path = "groq_orchestrator"
-    if is_groq_configured():
+    draft_item_ready = bool((sess.get("pending_draft") or {}).get("item_name"))
+    if draft_item_ready:
+        det_plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
+        det_item = det_plan.get("item") or {}
+        if (
+            det_plan.get("action") == "COMPOUND_RECEIVE"
+            and det_item.get("container_count")
+            and det_item.get("units_per_container")
+        ):
+            plan = det_plan
+            path = "fast_deterministic"
+    if not plan and is_groq_configured():
         plan = await _call_groq_orchestrator(clean_text, sess, known_suppliers, ui_context=ui_context)
     if not plan:
         plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)

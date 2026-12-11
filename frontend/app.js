@@ -649,7 +649,10 @@ async function enableShakeActivation() {
     shakeMotionAttached = true;
   }
   _updateShakeUI();
-  showGlobalVoiceBanner("Shake enabled", "Shake activation enabled. Shake gently to start listening.");
+  const isTouchDevice = ("ontouchstart" in window) || (navigator.maxTouchPoints > 0);
+  if (isTouchDevice) {
+    showGlobalVoiceBanner("Shake enabled", "Shake activation enabled. Shake gently to start listening.");
+  }
   return true;
 }
 
@@ -716,17 +719,17 @@ const _ONB_SAMPLE_PHRASES = {
   "ta-IN": {
     quote: "“8 petti vandhirukku, 12 piece each, 2 damaged”",
     simulate: "8 petti vandhirukku, 12 piece each, 2 damaged",
-    cue: "Ready! Shake your phone or tap the mic and say 8 petti vandhirukku, 12 piece each, 2 damaged.",
+    cue: "Say: 8 petti vandhirukku, 12 piece each, 2 damaged.",
   },
   "hi-IN": {
     quote: "“8 peti aaya, har peti mein 12 piece, 2 damaged”",
     simulate: "8 peti aaya, har peti mein 12 piece, 2 damaged",
-    cue: "Ready! Shake your phone or tap the mic and say 8 peti aaya, har peti mein 12 piece, 2 damaged.",
+    cue: "Say: 8 peti aaya, har peti mein 12 piece, 2 damaged.",
   },
   "en-IN": {
     quote: "“8 boxes arrived, 12 pieces each, 2 damaged”",
     simulate: "8 boxes arrived, 12 pieces each, 2 damaged",
-    cue: "Ready! Shake your phone or tap the mic and say 8 boxes arrived, 12 pieces each, 2 damaged.",
+    cue: "Say: 8 boxes, 12 pieces each, 2 damaged.",
   },
 };
 
@@ -776,14 +779,18 @@ function _setOnboardingStep(step) {
   }
 }
 
+let _onbEnterArmTimer = null;
+
 function enterWorkspace(initialPage = "home", markOnboarded = true) {
   if (_onbAutoEnterTimer) {
     clearTimeout(_onbAutoEnterTimer);
     _onbAutoEnterTimer = null;
   }
-  if ("speechSynthesis" in window) {
-    try { window.speechSynthesis.cancel(); } catch (e) {}
+  if (_onbEnterArmTimer) {
+    clearTimeout(_onbEnterArmTimer);
+    _onbEnterArmTimer = null;
   }
+  stopAllTtsPlayback();
   stopOnbOrbRecording();
   stopAmplitudeMeter(document.getElementById("onb-orb-ring"));
   if (markOnboarded) {
@@ -800,7 +807,12 @@ function enterWorkspace(initialPage = "home", markOnboarded = true) {
   }
   navigateTo(initialPage);
   if (initialPage === "home" && continuousVadEnabled && ContinuousVoiceEngine.state === "PAUSED") {
-    ContinuousVoiceEngine.arm();
+    _onbEnterArmTimer = setTimeout(() => {
+      _onbEnterArmTimer = null;
+      if (currentPageName === "home" && continuousVadEnabled && ContinuousVoiceEngine.state === "PAUSED") {
+        ContinuousVoiceEngine.arm();
+      }
+    }, 300);
   } else {
     ContinuousVoiceEngine._syncUI();
   }
@@ -3288,6 +3300,8 @@ function stopAllTtsPlayback() {
     _ttsAbortController = null;
   }
   try {
+    neuralAudio.onended = null;
+    neuralAudio.onerror = null;
     neuralAudio.pause();
     neuralAudio.currentTime = 0;
   } catch (e) {}
@@ -3627,7 +3641,11 @@ function _renderSoundcheckResult(data) {
 
   if (heardEl) heardEl.textContent = `"${transcript}"`;
   if (mathEl) {
-    mathEl.textContent = `${c.formula || recQty} received · ${c.missing_qty ?? 0} short · ${c.damaged_qty ?? 0} damaged`;
+    const disputedVal = Number(c.discrepancy_cost ?? c.disputed_value ?? 0);
+    const disputedSuffix = disputedVal > 0
+      ? ` · ₹${disputedVal.toLocaleString("en-IN", { maximumFractionDigits: 2 })} disputed`
+      : "";
+    mathEl.textContent = `${c.formula || recQty} received · ${c.missing_qty ?? 0} short · ${c.damaged_qty ?? 0} damaged${disputedSuffix}`;
   }
   if (latEl && data.timing_ms) {
     latEl.textContent = `⚡ ${Math.round(Number(data.timing_ms.total_ms ?? data.timing_ms.nlu_ms ?? 0))}ms`;
@@ -3635,7 +3653,8 @@ function _renderSoundcheckResult(data) {
   if (statusEl) statusEl.textContent = "Soundcheck complete!";
   card.classList.remove("hidden");
   playEarcon("blip");
-  speakCopilotReply(data.reply_text, false);
+  const ttsLang = /[\u0B80-\u0BFF]/.test(String(data.reply_text || "")) ? "ta-IN" : "en-IN";
+  speakCopilotReply(data.reply_text, ttsLang);
 
   if (_onbAutoEnterTimer) clearTimeout(_onbAutoEnterTimer);
   _onbAutoEnterTimer = setTimeout(() => {
