@@ -388,6 +388,7 @@ class SemanticIntentClassifier:
     """Fast local-first cached TF-IDF cosine classifier for multilingual intents."""
 
     def __init__(self, learned_path: Optional[Path] = None):
+        self._use_db = learned_path is None
         self.learned_path = learned_path or LEARNED_EXAMPLES_PATH
         self._idf: Dict[str, float] = {}
         self._vectors: List[Tuple[str, Dict[str, float], float, str]] = []
@@ -395,6 +396,20 @@ class SemanticIntentClassifier:
         self.rebuild_index()
 
     def _load_learned_examples(self) -> List[Dict[str, str]]:
+        if self._use_db:
+            try:
+                from backend import database as db_mod
+                if db_mod._SessionLocal is not None:
+                    with db_mod._SessionLocal() as session:
+                        rows = session.query(db_mod.LearnedIntentExample).all()
+                        out: List[Dict[str, str]] = []
+                        for r in rows:
+                            if r.intent in ALLOWED_INTENTS and r.text:
+                                out.append({"normalized_text": r.text, "intent": r.intent})
+                        if out:
+                            return out
+            except Exception as exc:
+                logger.warning("Could not load learned intent examples from DB: %s", exc)
         if not self.learned_path.exists():
             return []
         try:
@@ -411,6 +426,29 @@ class SemanticIntentClassifier:
         return []
 
     def _save_learned_examples(self) -> None:
+        if self._use_db:
+            try:
+                from backend import database as db_mod
+                if db_mod._SessionLocal is not None:
+                    import uuid
+                    with db_mod._SessionLocal() as session:
+                        session.query(db_mod.LearnedIntentExample).delete()
+                        for item in self._learned_examples:
+                            norm = item.get("normalized_text")
+                            intent = item.get("intent")
+                            if norm and intent in ALLOWED_INTENTS:
+                                session.add(
+                                    db_mod.LearnedIntentExample(
+                                        id=str(uuid.uuid4()),
+                                        text=norm,
+                                        intent=intent,
+                                    )
+                                )
+                        session.commit()
+                    return
+            except Exception as exc:
+                logger.warning("Could not save learned intent examples to DB: %s", exc)
+        self.learned_path.parent.mkdir(parents=True, exist_ok=True)
         self.learned_path.write_text(
             json.dumps(self._learned_examples, ensure_ascii=False, indent=2),
             encoding="utf-8",

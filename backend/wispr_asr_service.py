@@ -167,6 +167,7 @@ def transcribe_audio_wispr(
                 )
 
             if resp.status_code in (401, 403):
+                logger.warning("Wispr API non-200 response: HTTP %s", resp.status_code)
                 return ASRResult(
                     transcript="",
                     engine="wispr",
@@ -177,6 +178,7 @@ def transcribe_audio_wispr(
                 )
 
             if resp.status_code == 429:
+                logger.warning("Wispr API non-200 response: HTTP 429 (attempt %s)", attempt + 1)
                 last_error = "Wispr API rate limit exceeded (HTTP 429)"
                 if attempt < max_retries:
                     retry_after = resp.headers.get("Retry-After")
@@ -193,10 +195,12 @@ def transcribe_audio_wispr(
                 )
 
             if resp.status_code >= 500 and attempt < max_retries:
+                logger.warning("Wispr API non-200 response: HTTP %s (retrying)", resp.status_code)
                 last_error = f"Wispr API HTTP {resp.status_code}"
                 time.sleep(0.2 * (attempt + 1))
                 continue
 
+            logger.warning("Wispr API non-200 response: HTTP %s", resp.status_code)
             return ASRResult(
                 transcript="",
                 engine="wispr",

@@ -601,3 +601,43 @@ def fast_path_voice_intent(transcript: str) -> Optional[Dict[str, Any]]:
         return {"intent": "next", "latency_path": "fast_deterministic", "confidence": 0.99}
 
     return None
+
+
+_EXPIRY_KW_RE = re.compile(r"\b(expired|expire|expiry|exp|kalavadhi)\b|காலாவதி", re.IGNORECASE)
+_DAMAGED_RETURN_KW_RE = re.compile(
+    r"\b(return|tiruppi|thiruppi|damaged\s+batch|damage\s+return|damaged\s+return)\b|திருப்பி",
+    re.IGNORECASE,
+)
+_BATCH_CODE_RE = re.compile(
+    r"\b(?:batch|lot)(?:\s*(?:no|number|code|#))?[\s:\-]*([a-zA-Z0-9][a-zA-Z0-9\-]{1,20})\b",
+    re.IGNORECASE,
+)
+_EXPIRY_DATE_RE = re.compile(
+    r"\b(?:exp|expiry)(?:\s*(?:date))?[\s:\-]*([0-9]{4}[-/][0-9]{1,2}(?:[-/][0-9]{1,2})?|[0-9]{1,2}[-/][0-9]{2,4})\b",
+    re.IGNORECASE,
+)
+
+
+def extract_return_claim_metadata(transcript: str) -> Dict[str, Any]:
+    """Deterministically detect EXPIRED_RETURN / DAMAGED_RETURN and batch/expiry fields."""
+    raw = (transcript or "").strip()
+    if not raw:
+        return {"claim_type": "SHORTAGE", "batch_code": None, "expiry_date": None}
+
+    if _EXPIRY_KW_RE.search(raw):
+        claim_type = "EXPIRED_RETURN"
+    elif _DAMAGED_RETURN_KW_RE.search(raw):
+        claim_type = "DAMAGED_RETURN"
+    else:
+        claim_type = "SHORTAGE"
+
+    batch_m = _BATCH_CODE_RE.search(raw)
+    exp_m = _EXPIRY_DATE_RE.search(raw)
+    batch_code = batch_m.group(1).upper() if batch_m else None
+    expiry_date = exp_m.group(1) if exp_m else None
+
+    return {
+        "claim_type": claim_type,
+        "batch_code": batch_code,
+        "expiry_date": expiry_date,
+    }

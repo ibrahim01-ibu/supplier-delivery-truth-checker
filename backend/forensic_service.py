@@ -88,6 +88,8 @@ def get_verify_grn_page(grn_id: str, request: Request, db: Session = Depends(get
 
     ist_ts = format_ist_timestamp(grn.received_date)
     ack_at_display = format_ist_timestamp(grn.supplier_ack_at) if grn.supplier_ack_at else "Pending"
+    claim_type = (grn.claim_type or "SHORTAGE").strip().upper()
+    is_return_claim = claim_type in ("EXPIRED_RETURN", "DAMAGED_RETURN")
 
     return templates.TemplateResponse(
         request=request,
@@ -106,6 +108,10 @@ def get_verify_grn_page(grn_id: str, request: Request, db: Session = Depends(get
             "items": grn.items or [],
             "evidence_sha256": grn.evidence_sha256,
             "evidence_image_src": evidence_image_src,
+            "claim_type": claim_type,
+            "is_return_claim": is_return_claim,
+            "batch_code": grn.batch_code,
+            "expiry_date": grn.expiry_date,
         },
     )
 

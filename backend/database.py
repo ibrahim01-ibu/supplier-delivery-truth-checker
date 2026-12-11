@@ -8,9 +8,11 @@ from typing import Optional
 from sqlalchemy import (
     Column,
     String,
+    Integer,
     Float,
     DateTime,
     ForeignKey,
+    LargeBinary,
     Text,
     create_engine,
     select
@@ -109,6 +111,11 @@ class GoodsReceivedNote(Base):
     supplier_ack_status = Column(String(20), default="PENDING")
     supplier_ack_at = Column(DateTime, nullable=True)
     evidence_data_url = Column(Text, nullable=True)
+    claim_type = Column(String(30), default="SHORTAGE")
+    batch_code = Column(String(80), nullable=True)
+    expiry_date = Column(String(40), nullable=True)
+    reminder_count = Column(Integer, default=0)
+    last_reminded_at = Column(DateTime, nullable=True)
 
     supplier = relationship("Supplier", back_populates="grns")
     purchase_order = relationship("PurchaseOrder", back_populates="grns")
@@ -126,6 +133,8 @@ class EvidencePhoto(Base):
     sha256_hash = Column(String(64), nullable=False)
     recorded_by = Column(String(100), nullable=False, default="Receiving Officer")
     captured_at = Column(String(50), nullable=False)
+    image_data = Column(LargeBinary, nullable=True)
+    mime_type = Column(String(50), nullable=True, default="image/jpeg")
 
     grn = relationship("GoodsReceivedNote", back_populates="evidence_photos")
 
@@ -169,8 +178,29 @@ class VoiceAuditLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class LearnedIntentExample(Base):
+    """Persists learned intent corrections in DB so ephemeral disks never lose them."""
+    __tablename__ = "learned_intent_examples"
+
+    id = Column(String(36), primary_key=True)
+    text = Column(Text, nullable=False)
+    intent = Column(String(64), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 def _ensure_schema_migrations(engine):
-    """Idempotently adds new columns to existing SQLite tables if upgrading in place."""
+    """Idempotently adds new columns to existing SQLite and Postgres tables if upgrading in place."""
+    if engine.dialect.name.startswith("postgres"):
+        with engine.connect() as conn:
+            conn.exec_driver_sql("ALTER TABLE evidence_photos ADD COLUMN IF NOT EXISTS image_data BYTEA")
+            conn.exec_driver_sql("ALTER TABLE evidence_photos ADD COLUMN IF NOT EXISTS mime_type VARCHAR(50) DEFAULT 'image/jpeg'")
+            conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS claim_type VARCHAR(30) DEFAULT 'SHORTAGE'")
+            conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS batch_code VARCHAR(80)")
+            conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS expiry_date VARCHAR(40)")
+            conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS reminder_count INTEGER DEFAULT 0")
+            conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS last_reminded_at TIMESTAMP")
+            conn.commit()
+        return
     if engine.dialect.name != "sqlite":
         return
     audit_cols = [
@@ -229,10 +259,21 @@ def _ensure_schema_migrations(engine):
             ("supplier_ack_status", "VARCHAR(20) DEFAULT 'PENDING'"),
             ("supplier_ack_at", "DATETIME"),
             ("evidence_data_url", "TEXT"),
+            ("claim_type", "VARCHAR(30) DEFAULT 'SHORTAGE'"),
+            ("batch_code", "VARCHAR(80)"),
+            ("expiry_date", "VARCHAR(40)"),
+            ("reminder_count", "INTEGER DEFAULT 0"),
+            ("last_reminded_at", "DATETIME"),
         ]
         for col_name, col_type in grn_new_cols:
             if col_name not in existing_grn:
                 conn.exec_driver_sql(f"ALTER TABLE goods_received_notes ADD COLUMN {col_name} {col_type}")
+
+        existing_ev = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(evidence_photos)").fetchall()}
+        if "image_data" not in existing_ev:
+            conn.exec_driver_sql("ALTER TABLE evidence_photos ADD COLUMN image_data BLOB")
+        if "mime_type" not in existing_ev:
+            conn.exec_driver_sql("ALTER TABLE evidence_photos ADD COLUMN mime_type VARCHAR(50) DEFAULT 'image/jpeg'")
         conn.commit()
 
 

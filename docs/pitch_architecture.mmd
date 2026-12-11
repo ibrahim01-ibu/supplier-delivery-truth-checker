@@ -1,0 +1,36 @@
+flowchart TD
+    subgraph Edge["1. Edge Voice & Capture"]
+        Mic["16kHz Hardware DSP"] --> VAD["VAD + 320ms Pre-Roll"]
+        VAD -->|"Speech detected"| Idem["Turn ID Idempotency"]
+        Barge["Under-50ms Barge-In"] -->|"Abort TTS"| VAD
+        Cam["In-App Camera + IST"] -->|"JPEG bytes"| Hash["SHA-256 Custody"]
+        WSR["Web Speech Fallback"] -->|"Text turn"| FastPath["Deterministic Fast-Path"]
+    end
+
+    subgraph STT["2. Bilingual STT & NLU"]
+        Keyterms["Dynamic Keyterms"] -->|"Supplier + SKU vocab"| Wispr["WisprFlow Primary"]
+        Idem -->|"WAV audio"| Wispr
+        Wispr -->|"On error"| Sarvam["Sarvam Codemix Fallback"]
+        Wispr -->|"Transcript"| FastPath
+        Sarvam -->|"Transcript"| FastPath
+        FastPath -->|"Ambiguous input"| Groq["Groq Qwen3 NLU"]
+    end
+
+    subgraph Core["3. Truth Engine & Forensics"]
+        FastPath -->|"Box & piece counts"| Reconcile["Python 3-Way Math"]
+        Groq -->|"Structured entities"| Reconcile
+        Reconcile -->|"Disputed total"| Hash
+        Hash -->|"Digest + Notice"| Sec2B["MSMED Sec 2(b) Notice"]
+        Reconcile -->|"Reply text"| StreamTTS["Chunked Edge TTS"]
+        StreamTTS -->|"Audio stream"| Barge
+    end
+
+    subgraph Store["4. Custody, Portal & ERP"]
+        Hash -->|"Persist photo BLOB"| PG["Postgres Custody DB"]
+        Sec2B -->|"Save GRN"| PG
+        PG -->|"Live evidence"| Verify["/verify/{grn_id} Portal"]
+        Verify -->|"Ack or Contest"| PG
+        Verify -->|"Signed link"| WA["WhatsApp Claim Share"]
+        PG -->|"3-way voucher"| ERP["Tally XML / Zoho JSON"]
+        Reconcile -->|"Per-hop ms"| Diag["__voiceDiag P50/P95"]
+    end

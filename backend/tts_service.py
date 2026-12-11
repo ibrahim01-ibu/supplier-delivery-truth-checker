@@ -76,3 +76,56 @@ async def synthesize_speech_mp3(text: str, lang: str = "ta_en", timeout_seconds:
     if len(_TTS_CACHE) > _TTS_CACHE_MAX:
         _TTS_CACHE.popitem(last=False)
     return mp3_bytes
+
+
+async def open_speech_stream(text: str, lang: str = "ta_en", timeout_seconds: float = 5.0):
+    """Open a chunked MP3 stream (priming the first chunk before returning the async generator)."""
+    clean_text = _clean_tts_text(text)
+    if not clean_text:
+        raise ValueError("Empty TTS text")
+
+    norm_lang, voice = _resolve_voice(lang)
+    cache_key = (norm_lang, clean_text)
+    if cache_key in _TTS_CACHE:
+        _TTS_CACHE.move_to_end(cache_key)
+        cached = _TTS_CACHE[cache_key]
+
+        async def _cached_gen():
+            yield cached
+
+        return _cached_gen()
+
+    comm = edge_tts.Communicate(clean_text, voice, rate="+6%")
+    ait = comm.stream().__aiter__()
+
+    async def _next_audio_chunk():
+        while True:
+            msg = await ait.__anext__()
+            if msg.get("type") == "audio" and msg.get("data"):
+                return msg["data"]
+
+    try:
+        first_chunk = await asyncio.wait_for(_next_audio_chunk(), timeout=timeout_seconds)
+    except StopAsyncIteration as exc:
+        raise RuntimeError("edge-tts returned empty audio stream") from exc
+
+    async def _live_gen():
+        collected = [first_chunk]
+        yield first_chunk
+        try:
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(_next_audio_chunk(), timeout=timeout_seconds)
+                except StopAsyncIteration:
+                    break
+                collected.append(chunk)
+                yield chunk
+            full_bytes = b"".join(collected)
+            if full_bytes:
+                _TTS_CACHE[cache_key] = full_bytes
+                if len(_TTS_CACHE) > _TTS_CACHE_MAX:
+                    _TTS_CACHE.popitem(last=False)
+        except Exception as exc:
+            logger.warning("Chunked TTS stream interrupted: %s", type(exc).__name__)
+
+    return _live_gen()

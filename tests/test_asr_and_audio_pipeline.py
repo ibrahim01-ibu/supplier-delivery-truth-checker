@@ -32,6 +32,7 @@ def clean_state():
 
 def test_asr_status_without_api_key(monkeypatch):
     monkeypatch.delenv("SARVAM_API_KEY", raising=False)
+    monkeypatch.delenv("WISPR_API_KEY", raising=False)
     client = TestClient(app)
     res = client.get("/api/asr/status")
     assert res.status_code == 200
@@ -42,6 +43,7 @@ def test_asr_status_without_api_key(monkeypatch):
 
 
 def test_asr_status_with_api_key_never_leaks_secret(monkeypatch):
+    monkeypatch.delenv("WISPR_API_KEY", raising=False)
     monkeypatch.setenv("SARVAM_API_KEY", "sk_test_secret_12345")
     client = TestClient(app)
     res = client.get("/api/asr/status")

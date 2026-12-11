@@ -42,6 +42,7 @@ class ASRResult:
     latency_ms: float = 0.0
     request_id: Optional[str] = None
     error: Optional[str] = None
+    asr_provider_used: Optional[str] = None
 
 
 def get_sarvam_api_key() -> str:
@@ -78,7 +79,7 @@ def build_dynamic_keyterms(
         terms.insert(0, current_item["item_name"])
 
     # Core warehouse vocabulary
-    terms.extend(["bag", "kg", "box", "packet", "litre", "damage", "missing", "received", "confirm", "sari", "illa"])
+    terms.extend(["bag", "kg", "box", "petti", "petty", "piece", "packet", "litre", "damage", "damaged", "missing", "received", "confirm", "sari", "illa"])
 
     # Deduplicate preserving order
     seen = set()
@@ -209,9 +210,12 @@ def transcribe_audio_sarvam(
 
 
 def get_asr_provider() -> str:
-    """Return configured primary ASR provider ('sarvam' default, or 'wispr')."""
-    provider = os.getenv("ASR_PROVIDER", "sarvam").strip().lower()
-    return provider if provider in ("sarvam", "wispr") else "sarvam"
+    """Return configured primary ASR provider ('wispr' default when WISPR_API_KEY is set, else 'sarvam')."""
+    explicit = os.getenv("ASR_PROVIDER", "").strip().lower()
+    if explicit in ("sarvam", "wispr"):
+        return explicit
+    from .wispr_asr_service import is_wispr_configured
+    return "wispr" if is_wispr_configured() else "sarvam"
 
 
 def transcribe_audio_with_provider(
@@ -237,9 +241,10 @@ def transcribe_audio_with_provider(
                 timeout_seconds=timeout_seconds,
             )
             if not wispr_res.error:
+                wispr_res.asr_provider_used = "wispr"
                 return wispr_res
             if is_sarvam_configured():
-                return transcribe_audio_sarvam(
+                fallback_res = transcribe_audio_sarvam(
                     audio_bytes=audio_bytes,
                     filename=filename,
                     content_type=content_type,
@@ -247,10 +252,13 @@ def transcribe_audio_with_provider(
                     language_code=language_code,
                     timeout_seconds=timeout_seconds,
                 )
+                fallback_res.asr_provider_used = "fallback_sarvam"
+                return fallback_res
+            wispr_res.asr_provider_used = "wispr"
             return wispr_res
 
         if is_sarvam_configured():
-            return transcribe_audio_sarvam(
+            fallback_res = transcribe_audio_sarvam(
                 audio_bytes=audio_bytes,
                 filename=filename,
                 content_type=content_type,
@@ -258,7 +266,9 @@ def transcribe_audio_with_provider(
                 language_code=language_code,
                 timeout_seconds=timeout_seconds,
             )
-        return transcribe_audio_wispr(
+            fallback_res.asr_provider_used = "fallback_sarvam"
+            return fallback_res
+        wispr_res = transcribe_audio_wispr(
             audio_bytes=audio_bytes,
             filename=filename,
             content_type=content_type,
@@ -266,8 +276,10 @@ def transcribe_audio_with_provider(
             language_code=language_code,
             timeout_seconds=timeout_seconds,
         )
+        wispr_res.asr_provider_used = "wispr"
+        return wispr_res
 
-    return transcribe_audio_sarvam(
+    sarvam_res = transcribe_audio_sarvam(
         audio_bytes=audio_bytes,
         filename=filename,
         content_type=content_type,
@@ -275,3 +287,5 @@ def transcribe_audio_with_provider(
         language_code=language_code,
         timeout_seconds=timeout_seconds,
     )
+    sarvam_res.asr_provider_used = "sarvam"
+    return sarvam_res

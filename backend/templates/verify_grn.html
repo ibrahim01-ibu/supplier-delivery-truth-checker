@@ -231,7 +231,7 @@
     <section class="card">
       <div class="header-top">
         <div>
-          <div class="eyebrow">Tamper-Evident Delivery Proof</div>
+          <div class="eyebrow">{% if is_return_claim %}Damaged / Expired Batch Return Claim · GST Credit Note{% else %}Tamper-Evident Delivery Proof{% endif %}</div>
           <h1>{{ grn_number }}</h1>
           <p class="sub">Recorded at {{ ist_timestamp }}</p>
         </div>
@@ -255,6 +255,22 @@
           <div class="meta-label">Supplier Response Time</div>
           <div id="ack-time" class="meta-value">{{ supplier_ack_at_display }}</div>
         </div>
+        <div>
+          <div class="meta-label">Claim Type</div>
+          <div class="meta-value">{{ claim_type }}</div>
+        </div>
+        {% if batch_code %}
+        <div>
+          <div class="meta-label">Batch Code</div>
+          <div class="meta-value">{{ batch_code }}</div>
+        </div>
+        {% endif %}
+        {% if expiry_date %}
+        <div>
+          <div class="meta-label">Expiry Date</div>
+          <div class="meta-value">{{ expiry_date }}</div>
+        </div>
+        {% endif %}
       </div>
     </section>
 
@@ -318,12 +334,19 @@
 
     <section class="card">
       <div class="statutory-box">
+        {% if is_return_claim %}
+        <strong>MSMED Act Sec 2(b) — Damaged / Expired Batch Return &amp; GST Credit Note Claim</strong>
+        Pursuant to Section 2(b) of the Micro, Small and Medium Enterprises Development Act, 2006, this
+        tamper-evident record documents a formal damaged/expired batch return claim{% if batch_code %} (Batch {{ batch_code }}){% endif %}{% if expiry_date %} (Exp {{ expiry_date }}){% endif %} requesting
+        issuance of a GST Credit Note for ₹{{ "%.2f"|format(total_discrepancy_value) }}.
+        {% else %}
         <strong>MSMED Act Sec 2(b) — Formal Written Discrepancy Objection</strong>
         Pursuant to Section 2(b) of the Micro, Small and Medium Enterprises Development Act, 2006, this
         tamper-evident record constitutes a formal written objection raised within 15 days of delivery
         regarding the quantities and/or condition noted above. Deemed acceptance under Section 2(b) does
         not apply to the disputed sum of ₹{{ "%.2f"|format(total_discrepancy_value) }} pending Credit Note
         issuance or formal resolution.
+        {% endif %}
       </div>
     </section>
 

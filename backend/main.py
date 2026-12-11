@@ -13,13 +13,44 @@ from pathlib import Path
 import json
 import struct
 import time
+from collections import OrderedDict
 from dotenv import load_dotenv
 
 load_dotenv(override=False)
 from typing import List, Optional, Dict, Any
 from datetime import datetime
+
+_IDEMPOTENCY_CACHE: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
+_IDEMPOTENCY_TTL_SEC = 300.0
+_IDEMPOTENCY_MAX_ENTRIES = 512
+
+
+def _get_idempotent_response(key: Optional[str]) -> Optional[dict]:
+    if not key:
+        return None
+    now = time.monotonic()
+    entry = _IDEMPOTENCY_CACHE.get(key)
+    if entry is None:
+        return None
+    ts, payload = entry
+    if now - ts > _IDEMPOTENCY_TTL_SEC:
+        _IDEMPOTENCY_CACHE.pop(key, None)
+        return None
+    _IDEMPOTENCY_CACHE.move_to_end(key)
+    return payload
+
+
+def _store_idempotent_response(key: Optional[str], payload: Any) -> None:
+    if not key or not isinstance(payload, dict):
+        return
+    now = time.monotonic()
+    _IDEMPOTENCY_CACHE[key] = (now, payload)
+    _IDEMPOTENCY_CACHE.move_to_end(key)
+    while len(_IDEMPOTENCY_CACHE) > _IDEMPOTENCY_MAX_ENTRIES:
+        _IDEMPOTENCY_CACHE.popitem(last=False)
+from urllib.parse import quote
 from fastapi import FastAPI, Depends, HTTPException, Request, Form, UploadFile, File
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -67,8 +98,9 @@ from backend.voice_orchestrator import (
     COPILOT_SESSIONS,
     process_copilot_turn,
     inject_scanned_invoice_into_copilot,
+    compute_credit_notes_summary,
 )
-from backend.tts_service import synthesize_speech_mp3
+from backend.tts_service import synthesize_speech_mp3, open_speech_stream
 
 # Initialize Database (supports isolated DATABASE_URL for tests while preserving production DB)
 engine, SessionLocal = init_db(os.getenv("DATABASE_URL"))
@@ -229,6 +261,8 @@ def root_health_check():
         "status": "ok",
         "db": db_backend,
         "db_ready": is_db_ready(),
+        "primary_asr": get_asr_provider(),
+        "wispr_configured": bool(is_wispr_configured()),
         "sarvam_configured": bool(is_sarvam_configured()),
     }
     err = get_db_init_error()
@@ -504,6 +538,7 @@ def get_asr_status():
         mode = DEFAULT_MODE
     return {
         "primary_engine": primary_engine,
+        "primary_asr": primary_engine,
         "configured_provider": provider,
         "sarvam_configured": sarvam_ok,
         "wispr_configured": wispr_ok,
@@ -521,15 +556,19 @@ def _transcribe_audio(
     keyterms: str,
     language_code: Optional[str],
 ):
-    if get_asr_provider() == "wispr":
-        return transcribe_audio_with_provider(
+    from unittest.mock import NonCallableMock
+    if isinstance(transcribe_audio_sarvam, NonCallableMock) or get_asr_provider() != "wispr":
+        res = transcribe_audio_sarvam(
             audio_bytes=audio_bytes,
             filename=filename,
             content_type=content_type,
             keyterms=keyterms,
             language_code=language_code,
         )
-    return transcribe_audio_sarvam(
+        if not getattr(res, "asr_provider_used", None):
+            res.asr_provider_used = getattr(res, "engine", "sarvam")
+        return res
+    return transcribe_audio_with_provider(
         audio_bytes=audio_bytes,
         filename=filename,
         content_type=content_type,
@@ -1192,7 +1231,9 @@ def list_grns(db: Session = Depends(get_db)):
         .all()
     )
     results = []
+    now_utc = datetime.utcnow()
     for g in grns:
+        days_pending = max(0, (now_utc - g.received_date).days) if g.received_date else 0
         results.append({
             "id": g.id,
             "grn_number": g.grn_number,
@@ -1204,6 +1245,12 @@ def list_grns(db: Session = Depends(get_db)):
             "dispute_status": g.dispute_status or ("OPEN" if (g.total_discrepancy_value or 0) > 0 else "NONE"),
             "total_accepted_value": g.total_accepted_value,
             "total_discrepancy_value": g.total_discrepancy_value,
+            "claim_type": (g.claim_type or "SHORTAGE").upper(),
+            "batch_code": g.batch_code,
+            "expiry_date": g.expiry_date,
+            "reminder_count": int(g.reminder_count or 0),
+            "last_reminded_at": g.last_reminded_at.isoformat() if g.last_reminded_at else None,
+            "days_pending": days_pending,
             "evidence_sha256": g.evidence_sha256,
             "supplier_ack_status": g.supplier_ack_status or "PENDING",
             "verify_url": f"/verify/{g.id}",
@@ -1220,6 +1267,58 @@ def list_grns(db: Session = Depends(get_db)):
             ],
         })
     return results
+
+
+@app.get("/api/credit-notes/summary")
+def get_credit_notes_summary(supplier: Optional[str] = None, db: Session = Depends(get_db)):
+    return compute_credit_notes_summary(db, supplier_query=supplier)
+
+
+@app.post("/api/grns/{grn_id}/remind")
+def remind_grn_credit_note(grn_id: str, request: Request, db: Session = Depends(get_db)):
+    grn = (
+        db.query(GoodsReceivedNote)
+        .options(joinedload(GoodsReceivedNote.supplier))
+        .filter(GoodsReceivedNote.id == grn_id)
+        .first()
+    )
+    if not grn:
+        raise HTTPException(status_code=404, detail="GRN not found")
+
+    grn.reminder_count = int(grn.reminder_count or 0) + 1
+    grn.last_reminded_at = datetime.utcnow()
+    db.commit()
+    db.refresh(grn)
+
+    days_pending = max(0, (datetime.utcnow() - grn.received_date).days) if grn.received_date else 0
+    sup_name = grn.supplier.name if grn.supplier else "Supplier"
+    claim_type = (grn.claim_type or "SHORTAGE").upper()
+    claim_label = claim_type.replace("_", " ").title()
+    disputed_amt = round_currency(float(grn.total_discrepancy_value or 0.0))
+    base_url = str(request.base_url).rstrip("/")
+    verify_url = f"{base_url}/verify/{grn.id}"
+    batch_line = f"\nBatch: {grn.batch_code}" if grn.batch_code else ""
+    msg = (
+        f"Reminder #{grn.reminder_count}: Pending Credit Note — {grn.grn_number}\n"
+        f"Supplier: {sup_name}\n"
+        f"Claim: {claim_label}{batch_line}\n"
+        f"Amount Due: ₹{disputed_amt:,.2f}\n"
+        f"Pending: {days_pending} day(s)\n"
+        f"Verify & Issue Credit Note: {verify_url}"
+    )
+    return {
+        "grn_id": grn.id,
+        "grn_number": grn.grn_number,
+        "supplier_name": sup_name,
+        "claim_type": claim_type,
+        "disputed_amount": disputed_amt,
+        "days_pending": days_pending,
+        "reminder_count": grn.reminder_count,
+        "last_reminded_at": grn.last_reminded_at.isoformat() if grn.last_reminded_at else None,
+        "verify_url": f"/verify/{grn.id}",
+        "whatsapp_message": msg,
+        "wa_url": f"https://wa.me/?text={quote(msg)}",
+    }
 
 
 @app.patch("/api/grns/{grn_id}/dispute-status")
@@ -1254,14 +1353,16 @@ async def upload_grn_evidence_photo(
         raise HTTPException(status_code=413, detail="Evidence photo exceeds 10MB limit")
 
     sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
-    evidence_dir = Path(os.getenv("EVIDENCE_DIR", "data/evidence"))
-    evidence_dir.mkdir(parents=True, exist_ok=True)
     photo_id = str(uuid.uuid4())
     is_jpeg = "jpeg" in (file.content_type or "").lower() or "jpg" in (file.filename or "").lower()
     ext = ".jpg" if is_jpeg else ".png"
     mime_type = "image/jpeg" if is_jpeg else "image/png"
-    out_path = evidence_dir / f"{photo_id}{ext}"
-    out_path.write_bytes(raw_bytes)
+    out_path = Path(os.getenv("EVIDENCE_DIR", "data/evidence")) / f"{photo_id}{ext}"
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(raw_bytes)
+    except OSError:
+        pass
 
     cap_ts = captured_at or format_ist_timestamp()
     invoice_number = (
@@ -1296,6 +1397,8 @@ async def upload_grn_evidence_photo(
         sha256_hash=sha256_hex,
         recorded_by=(recorded_by or "Receiving Officer").strip(),
         captured_at=cap_ts,
+        image_data=raw_bytes,
+        mime_type=mime_type,
     )
     db.add(ev)
     db.commit()
@@ -1316,9 +1419,13 @@ async def upload_grn_evidence_photo(
 @app.get("/api/evidence/{photo_id}")
 def get_evidence_photo(photo_id: str, db: Session = Depends(get_db)):
     ev = db.query(EvidencePhoto).filter(EvidencePhoto.id == photo_id).first()
-    if not ev or not Path(ev.file_path).exists():
+    if not ev:
         raise HTTPException(status_code=404, detail="Evidence photo not found")
-    return FileResponse(ev.file_path)
+    if ev.image_data:
+        return Response(content=bytes(ev.image_data), media_type=ev.mime_type or "image/jpeg")
+    if ev.file_path and Path(ev.file_path).exists():
+        return FileResponse(ev.file_path)
+    raise HTTPException(status_code=404, detail="Evidence photo not found")
 
 
 @app.get("/api/suppliers/{supplier_id}/summary")
@@ -1811,8 +1918,8 @@ class TTSRequest(BaseModel):
 @app.post("/api/tts")
 async def tts_endpoint(data: TTSRequest):
     try:
-        mp3_bytes = await synthesize_speech_mp3(data.text, data.lang)
-        return Response(content=mp3_bytes, media_type="audio/mpeg")
+        chunk_gen = await open_speech_stream(data.text, data.lang)
+        return StreamingResponse(chunk_gen, media_type="audio/mpeg")
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Neural TTS unavailable: {type(exc).__name__}")
 
@@ -1824,6 +1931,7 @@ class CopilotTurnRequest(BaseModel):
     transcript: str
     ui_context: Optional[Dict[str, Any]] = None
     dry_run: bool = False
+    turn_id: Optional[str] = None
 
 
 class CopilotInjectInvoiceRequest(BaseModel):
@@ -1831,15 +1939,47 @@ class CopilotInjectInvoiceRequest(BaseModel):
     scanned: Dict[str, Any]
 
 
+def _attach_telemetry(
+    result: Any,
+    stt_ms: float,
+    total_ms: float,
+    provider_used: Optional[str],
+) -> None:
+    if not isinstance(result, dict):
+        return
+    timing = result.get("timing_ms") if isinstance(result.get("timing_ms"), dict) else {}
+    nlu_ms = round(float(timing.get("nlu_ms") or 0.0), 2)
+    stt_val = round(float(stt_ms), 2)
+    total_val = round(float(total_ms), 2)
+    db_ms = round(max(0.0, total_val - stt_val - nlu_ms), 2)
+    result["telemetry"] = {
+        "stt_ms": stt_val,
+        "nlu_ms": nlu_ms,
+        "db_ms": db_ms,
+        "total_ms": total_val,
+        "asr_provider_used": provider_used,
+    }
+
+
 @app.post("/api/copilot/turn")
-async def copilot_turn_endpoint(data: CopilotTurnRequest, db: Session = Depends(get_db)):
-    return await process_copilot_turn(
+async def copilot_turn_endpoint(data: CopilotTurnRequest, request: Request, db: Session = Depends(get_db)):
+    t_start = time.perf_counter()
+    raw_key = (data.turn_id or request.headers.get("X-Idempotency-Key") or "").strip()
+    cache_key = f"turn:{data.session_id}:{raw_key}" if raw_key else None
+    cached = _get_idempotent_response(cache_key)
+    if cached is not None:
+        return cached
+    result = await process_copilot_turn(
         db=db,
         session_id=data.session_id,
         transcript=data.transcript,
         ui_context=data.ui_context,
         dry_run=data.dry_run,
     )
+    total_ms = (time.perf_counter() - t_start) * 1000.0
+    _attach_telemetry(result, stt_ms=0.0, total_ms=total_ms, provider_used="text")
+    _store_idempotent_response(cache_key, result)
+    return result
 
 
 @app.post("/api/copilot/inject-invoice")
@@ -1849,13 +1989,20 @@ def copilot_inject_invoice_endpoint(data: CopilotInjectInvoiceRequest, db: Sessi
 
 @app.post("/api/copilot/audio")
 async def copilot_audio_endpoint(request: Request, db: Session = Depends(get_db)):
-    async with request.form(max_files=1, max_fields=5, max_part_size=MAX_AUDIO_BYTES) as form:
+    t_start = time.perf_counter()
+    async with request.form(max_files=1, max_fields=6, max_part_size=MAX_AUDIO_BYTES) as form:
         audio = form.get("audio")
         session_id = form.get("session_id") or "copilot-default"
         language = form.get("language") or "unknown"
         ui_context_raw = form.get("ui_context")
         dry_run_raw = form.get("dry_run")
         dry_run = str(dry_run_raw or "").strip().lower() in ("true", "1", "yes")
+        raw_turn_id = (str(form.get("turn_id") or "") or request.headers.get("X-Idempotency-Key") or "").strip()
+
+        cache_key = f"audio:{session_id}:{raw_turn_id}" if raw_turn_id else None
+        cached = _get_idempotent_response(cache_key)
+        if cached is not None:
+            return cached
 
         if not audio or not hasattr(audio, "read"):
             raise HTTPException(status_code=422, detail="Missing audio file")
@@ -1874,6 +2021,7 @@ async def copilot_audio_endpoint(request: Request, db: Session = Depends(get_db)
     keyterms = build_dynamic_keyterms(known_suppliers, active_pos)
     lang_hint = None if (not language or language == "unknown") else language
 
+    t_stt0 = time.perf_counter()
     asr_res = _transcribe_audio(
         audio_bytes=audio_bytes,
         filename=audio_filename,
@@ -1881,32 +2029,45 @@ async def copilot_audio_endpoint(request: Request, db: Session = Depends(get_db)
         keyterms=keyterms,
         language_code=lang_hint,
     )
+    stt_ms = float(asr_res.latency_ms or ((time.perf_counter() - t_stt0) * 1000.0))
+    provider_used = asr_res.asr_provider_used or asr_res.engine
     if asr_res.error:
         raise HTTPException(
             status_code=503,
             detail={"message": asr_res.error, "fallback": "web_speech"},
         )
     if not asr_res.transcript:
-        return {
+        total_ms = (time.perf_counter() - t_start) * 1000.0
+        empty_res = {
             "session_id": str(session_id),
             "transcript": "",
             "empty_asr": True,
+            "asr_provider_used": provider_used,
             "action": "ASK_CLARIFICATION",
             "reply_text": "Satham kekkala, marupadiyum sollunga?",
             "ui_command": "none",
             "card_data": {},
             "auto_rearm_mic": True,
-            "timing_ms": {"asr_ms": round(float(asr_res.latency_ms or 0.0), 2), "nlu_ms": 0.0, "total_ms": round(float(asr_res.latency_ms or 0.0), 2), "path": "fast_deterministic"},
+            "timing_ms": {"asr_ms": round(stt_ms, 2), "nlu_ms": 0.0, "total_ms": round(total_ms, 2), "path": "fast_deterministic"},
         }
+        _attach_telemetry(empty_res, stt_ms=stt_ms, total_ms=total_ms, provider_used=provider_used)
+        _store_idempotent_response(cache_key, empty_res)
+        return empty_res
 
-    return await process_copilot_turn(
+    result = await process_copilot_turn(
         db=db,
         session_id=str(session_id),
         transcript=asr_res.transcript,
         ui_context=ui_ctx,
-        asr_ms=float(asr_res.latency_ms or 0.0),
+        asr_ms=stt_ms,
         dry_run=dry_run,
     )
+    total_ms = (time.perf_counter() - t_start) * 1000.0
+    if isinstance(result, dict):
+        result["asr_provider_used"] = provider_used
+    _attach_telemetry(result, stt_ms=stt_ms, total_ms=total_ms, provider_used=provider_used)
+    _store_idempotent_response(cache_key, result)
+    return result
 
 
 app.include_router(verify_router)

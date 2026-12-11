@@ -47,12 +47,50 @@ function _diagLog(event, data = {}) {
   }
 }
 
+const _voiceTurnTelemetry = [];
+let _audioAbortController = null;
+let _copilotConfirmInFlight = false;
+
+function _recordVoiceTurnTelemetry(entry) {
+  if (!entry || typeof entry !== "object") return;
+  if (entry.tts_ttfb_ms != null && _voiceTurnTelemetry.length > 0 && _voiceTurnTelemetry[_voiceTurnTelemetry.length - 1].tts_ttfb_ms == null) {
+    _voiceTurnTelemetry[_voiceTurnTelemetry.length - 1].tts_ttfb_ms = entry.tts_ttfb_ms;
+    return;
+  }
+  _voiceTurnTelemetry.push({ ts: new Date().toISOString(), ...entry });
+  if (_voiceTurnTelemetry.length > 20) {
+    _voiceTurnTelemetry.shift();
+  }
+}
+
+function _percentile(sortedNums, p) {
+  if (!sortedNums.length) return 0;
+  const idx = Math.min(sortedNums.length - 1, Math.max(0, Math.ceil((p / 100) * sortedNums.length) - 1));
+  return Math.round(sortedNums[idx]);
+}
+
 window.__voiceDiag = {
   get entries() {
     return _voiceDiagEntries.slice();
   },
+  get turns() {
+    return _voiceTurnTelemetry.slice();
+  },
+  summary() {
+    const totals = _voiceTurnTelemetry
+      .map((t) => Number(t.e2e_ms || t.total_ms || 0))
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .sort((a, b) => a - b);
+    return {
+      count: _voiceTurnTelemetry.length,
+      p50_ms: _percentile(totals, 50),
+      p95_ms: _percentile(totals, 95),
+      last_turn: _voiceTurnTelemetry.length ? _voiceTurnTelemetry[_voiceTurnTelemetry.length - 1] : null,
+    };
+  },
   clear() {
     _voiceDiagEntries.length = 0;
+    _voiceTurnTelemetry.length = 0;
     _lastRmsDiagAt = 0;
   },
   exportJSON() {
@@ -2354,11 +2392,53 @@ function openCurrentGRNReport() {
   modalReport.classList.remove("hidden");
 }
 
+let _ledgerFilter = "all";
+
+window.setLedgerFilter = function(mode) {
+  _ledgerFilter = mode === "credit_notes" ? "credit_notes" : "all";
+  document.getElementById("btn-ledger-filter-all")?.classList.toggle("active", _ledgerFilter === "all");
+  document.getElementById("btn-ledger-filter-credit")?.classList.toggle("active", _ledgerFilter === "credit_notes");
+  loadGRNHistory();
+};
+
+window.remindGRN = async function(grnId) {
+  if (!grnId) return;
+  try {
+    const res = await fetch(`/api/grns/${encodeURIComponent(grnId)}/remind`, { method: "POST" });
+    if (!res.ok) {
+      _setDockLiveCaption("Failed to send reminder");
+      return;
+    }
+    const data = await res.json();
+    if (data.wa_url) {
+      window.open(data.wa_url, "_blank", "noopener");
+    }
+    _setDockLiveCaption(`Reminder #${data.reminder_count} logged`);
+    await loadGRNHistory();
+  } catch (e) {
+    _setDockLiveCaption("Reminder failed");
+  }
+};
+
 async function loadGRNHistory() {
   const dashRecentEl = document.getElementById("dash-recent-grns");
   try {
-    const res = await fetch("/api/grns", { cache: "no-store" });
+    const [res, cnRes] = await Promise.all([
+      fetch("/api/grns", { cache: "no-store" }),
+      fetch("/api/credit-notes/summary", { cache: "no-store" }).catch(() => null),
+    ]);
     const grns = await res.json();
+    if (cnRes && cnRes.ok) {
+      const cn = await cnRes.json();
+      const cnTotalEl = document.getElementById("ledger-credit-total");
+      const cnCountEl = document.getElementById("ledger-credit-count");
+      if (cnTotalEl) {
+        cnTotalEl.textContent = `₹${Number(cn.total_pending_inr || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      }
+      if (cnCountEl) {
+        cnCountEl.textContent = String(cn.pending_count ?? 0);
+      }
+    }
 
     // Populate Dockside Overview KPIs & compact 3-row Recent Receipts
     const disputedEl = document.getElementById("dockside-disputed-total");
@@ -2430,7 +2510,11 @@ async function loadGRNHistory() {
       }
     }
 
-    if (grns.length === 0) {
+    const visibleGrns = _ledgerFilter === "credit_notes"
+      ? grns.filter((g) => Number(g.total_discrepancy_value || 0) > 0 && ((g.dispute_status || "OPEN") === "OPEN" || (g.supplier_ack_status || "PENDING") !== "ACKNOWLEDGED"))
+      : grns;
+
+    if (visibleGrns.length === 0) {
       grnListEmpty.classList.remove("hidden");
       grnTable.classList.add("hidden");
       return;
@@ -2440,16 +2524,27 @@ async function loadGRNHistory() {
     grnTable.classList.remove("hidden");
     grnTableBody.innerHTML = "";
 
-    grns.forEach(g => {
+    visibleGrns.forEach(g => {
       const tr = document.createElement("tr");
       const isClean = g.total_discrepancy_value === 0;
       const disputeSt = g.dispute_status || (isClean ? "NONE" : "OPEN");
+      const ackSt = (g.supplier_ack_status || "PENDING").toUpperCase();
+      const claimRaw = (g.claim_type || "SHORTAGE").toUpperCase();
+      const claimShort = claimRaw === "EXPIRED_RETURN" ? "EXPIRED" : (claimRaw === "DAMAGED_RETURN" ? "DAMAGED" : "SHORTAGE");
+      const claimCls = claimRaw === "EXPIRED_RETURN" ? "claim-expired" : (claimRaw === "DAMAGED_RETURN" ? "claim-damaged" : "claim-shortage");
+      const claimPill = !isClean ? `<span class="claim-type-pill ${claimCls}">${claimShort}</span>` : "";
+      const isUnacked = !isClean && ackSt !== "ACKNOWLEDGED" && disputeSt !== "RESOLVED";
+      const daysPending = Number(g.days_pending || 0);
+      const agingPill = isUnacked ? `<span class="aging-pill">${daysPending === 0 ? "0d" : `${daysPending}d pending`}</span>` : "";
+      const remindBtn = isUnacked
+        ? `<button class="btn btn-sm btn-remind" type="button" onclick="remindGRN('${g.id}')">Remind${g.reminder_count ? ` (${g.reminder_count})` : ""}</button>`
+        : "";
       const statusBadge = isClean
         ? `<span class="status-badge badge-clean">CLEAN</span>`
-        : `<button type="button" class="status-badge badge-discrepancy dispute-toggle-btn" onclick="toggleGRNDispute('${g.id}', '${disputeSt === "OPEN" ? "RESOLVED" : "OPEN"}')" title="Tap to toggle OPEN / RESOLVED">${disputeSt}</button>`;
+        : `<button type="button" class="status-badge badge-discrepancy dispute-toggle-btn" onclick="toggleGRNDispute('${g.id}', '${disputeSt === "OPEN" ? "RESOLVED" : "OPEN"}')" title="Tap to toggle OPEN / RESOLVED">${disputeSt}</button>${agingPill}`;
 
       tr.innerHTML = `
-        <td data-label="GRN number"><strong>${g.grn_number}</strong></td>
+        <td data-label="GRN number"><strong>${g.grn_number}</strong> ${claimPill}</td>
         <td class="mono" data-label="PO number">${g.po_number}</td>
         <td data-label="Supplier">${g.supplier_name}</td>
         <td data-label="Date">${g.received_date}</td>
@@ -2458,6 +2553,7 @@ async function loadGRNHistory() {
         <td data-label="Status">${statusBadge}</td>
         <td data-label="Action">
           <div class="grn-action-group">
+            ${remindBtn}
             <button class="btn btn-sm btn-secondary" type="button" onclick="viewSpecificGRN('${g.id}', '${g.grn_number}')">View GRN</button>
             <button class="btn btn-sm btn-ghost" type="button" onclick="exportGRNPackage('${g.id}', '${g.grn_number}')">Export Tally / AP JSON</button>
             <button class="btn btn-sm btn-ghost" type="button" onclick="downloadGRNReport('${g.id}', '${g.grn_number}')">Download</button>
@@ -3440,6 +3536,7 @@ async function speakCopilotReply(text, langOrAutoRearm = false, onEndCallback = 
   const ctrl = new AbortController();
   _ttsAbortController = ctrl;
   const timeoutId = setTimeout(() => ctrl.abort(), 4000);
+  const ttsStart = performance.now();
 
   try {
     const res = await fetch("/api/tts", {
@@ -3448,6 +3545,8 @@ async function speakCopilotReply(text, langOrAutoRearm = false, onEndCallback = 
       body: JSON.stringify({ text, lang }),
       signal: ctrl.signal,
     });
+    const ttsTtfbMs = Math.round(performance.now() - ttsStart);
+    _recordVoiceTurnTelemetry({ tts_ttfb_ms: ttsTtfbMs });
     clearTimeout(timeoutId);
     if (!res.ok) {
       _fallbackBrowserSpeech(text, lang, finish);
@@ -3541,6 +3640,9 @@ function resetInspectionSheet() {
     grnNumber: "",
     disputeStatus: "",
     statusBadge: "IN PROGRESS",
+    claimType: "SHORTAGE",
+    batchCode: "",
+    expiryDate: "",
     heardTranscript: "",
     systemReply: "",
     openClaimsCount: 0,
@@ -3641,11 +3743,22 @@ function renderLiveInspectionSheet() {
       `
       : "");
 
+  const isReturnClaim = s.claimType === "EXPIRED_RETURN" || s.claimType === "DAMAGED_RETURN";
+  const claimBadgeHtml = isReturnClaim
+    ? `<span class="sheet-claim-badge ${s.claimType === "EXPIRED_RETURN" ? "claim-expired" : "claim-damaged"}">${s.claimType === "EXPIRED_RETURN" ? "EXPIRED RETURN" : "DAMAGED RETURN"}</span>`
+    : `<span class="badge">${s.statusBadge || "IN PROGRESS"}</span>`;
+  const batchMetaParts = [];
+  if (s.batchCode) batchMetaParts.push(`Batch ${s.batchCode}`);
+  if (s.expiryDate) batchMetaParts.push(`Exp ${s.expiryDate}`);
+  const batchMetaRow = batchMetaParts.length
+    ? `<div class="sheet-row"><span class="sheet-label">Batch / Expiry</span><span class="sheet-val sheet-mono">${batchMetaParts.join(" · ")}</span></div>`
+    : "";
+
   sheet.innerHTML = `
     <div class="sheet-header">
       <span class="sheet-title">Live Inspection</span>
       <div class="sheet-header-right">
-        <span class="badge">${s.statusBadge || "IN PROGRESS"}</span>
+        ${claimBadgeHtml}
         <button type="button" class="btn-sheet-cancel" id="btn-sheet-cancel">Cancel / New</button>
       </div>
     </div>
@@ -3658,12 +3771,13 @@ function renderLiveInspectionSheet() {
         <span class="sheet-label">Invoice / Item</span>
         ${itemHtml}
       </div>
+      ${batchMetaRow}
       <div class="sheet-row">
         <span class="sheet-label">Physical Count &amp; Damage</span>
         <span class="sheet-val sheet-mono">${countText}</span>
       </div>
       <div class="sheet-row sheet-row-total">
-        <span class="sheet-label">${s.grnId ? `Saved ${s.grnNumber || "GRN"} · Disputed` : "Disputed Total"}</span>
+        <span class="sheet-label">${s.grnId ? `Saved ${s.grnNumber || "GRN"} · Disputed` : (isReturnClaim ? "Credit Note Due" : "Disputed Total")}</span>
         <span class="sheet-val sheet-total-val sheet-mono val-danger">₹${disputedAmt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
       </div>
     </div>
@@ -3675,7 +3789,18 @@ function renderLiveInspectionSheet() {
   sheet.querySelectorAll(".sheet-sup-chip").forEach((btn) => {
     btn.addEventListener("click", () => sendCopilotTurn(btn.getAttribute("data-sup-name") || ""));
   });
-  sheet.querySelector(".copilot-confirm-btn")?.addEventListener("click", () => sendCopilotTurn("confirm"));
+  const confirmBtn = sheet.querySelector(".copilot-confirm-btn");
+  confirmBtn?.addEventListener("click", async () => {
+    if (_copilotConfirmInFlight) return;
+    _copilotConfirmInFlight = true;
+    confirmBtn.disabled = true;
+    try {
+      await sendCopilotTurn("confirm");
+    } finally {
+      _copilotConfirmInFlight = false;
+      confirmBtn.disabled = false;
+    }
+  });
   sheet.querySelector(".copilot-photo-btn")?.addEventListener("click", () => openInAppCamera("evidence"));
   sheet.querySelector(".copilot-ev-btn")?.addEventListener("click", () => {
     currentGRNId = s.grnId || currentGRNId;
@@ -3801,6 +3926,9 @@ function renderCopilotResponse(data) {
       damagedQty: Number(c.damaged_qty || 0),
       discrepancyCost: Number(c.discrepancy_cost || 0),
       statusBadge: c.discrepancy_type || "READY",
+      claimType: c.claim_type || "SHORTAGE",
+      batchCode: c.batch_code || "",
+      expiryDate: c.expiry_date || "",
       heardTranscript: c.heard_transcript || data.transcript || _inspectionSheetState.heardTranscript,
       grnId: null,
     });
@@ -3819,12 +3947,18 @@ function renderCopilotResponse(data) {
       grnNumber: c.grn_number || "GRN",
       disputeStatus: c.dispute_status || "SAVED",
       statusBadge: c.dispute_status || "SAVED",
+      claimType: c.claim_type || _inspectionSheetState.claimType || "SHORTAGE",
+      batchCode: c.batch_code || _inspectionSheetState.batchCode || "",
+      expiryDate: c.expiry_date || _inspectionSheetState.expiryDate || "",
       acceptedValue: Number(c.total_accepted_value || 0),
       discrepancyCost: Number(c.total_discrepancy_value || 0),
     });
     renderLiveInspectionSheet();
     loadGRNHistory();
     loadSupplierReliabilityCard();
+  } else if (data.ui_command === "open_credit_notes_ledger") {
+    setLedgerFilter("credit_notes");
+    navigateTo("deliveries");
   } else if (data.ui_command === "show_supplier_card" && data.card_data) {
     const c = data.card_data;
     Object.assign(_inspectionSheetState, {
@@ -3852,28 +3986,53 @@ function renderCopilotResponse(data) {
   speakCopilotReply(data.reply_text, Boolean(data.auto_rearm_mic));
 }
 
-async function sendCopilotTurn(transcript) {
+function _newTurnId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `turn-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function sendCopilotTurn(transcript, turnId = null) {
   const clean = (transcript || "").trim();
   if (!clean) return;
   if (_handleVoiceOsCommand(clean)) return;
+  const tid = turnId || _newTurnId();
+  const t0 = performance.now();
   _appendCopilotBubble("user", clean);
   playEarcon("blip");
-  try {
-    const res = await fetch("/api/copilot/turn", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        session_id: copilotSessionId,
-        transcript: clean,
-        ui_context: { current_page: currentPageName },
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      renderCopilotResponse(data);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch("/api/copilot/turn", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Idempotency-Key": tid,
+        },
+        body: JSON.stringify({
+          session_id: copilotSessionId,
+          transcript: clean,
+          turn_id: tid,
+          ui_context: { current_page: currentPageName },
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        _recordVoiceTurnTelemetry({
+          turn_id: tid,
+          mode: "text",
+          e2e_ms: Math.round(performance.now() - t0),
+          ...(data.telemetry || {}),
+        });
+        renderCopilotResponse(data);
+        return;
+      }
+      if (attempt === 0 && res.status >= 500) continue;
+      return;
+    } catch (e) {
+      if (attempt === 0) continue;
+      _appendCopilotBubble("ai", "Network slow — please retry or edit manually.");
     }
-  } catch (e) {
-    _appendCopilotBubble("ai", "Network slow — please retry or edit manually.");
   }
 }
 
@@ -4107,6 +4266,7 @@ class _ContinuousVoiceEngine {
         this.stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             channelCount: 1,
+            sampleRate: 16000,
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
@@ -4171,7 +4331,10 @@ class _ContinuousVoiceEngine {
   handleOrbTap() {
     if (this.state === "CAPTURING") {
       this.forceCommit();
-    } else if (this.state === "ARMED" || this.state === "SPEAKING") {
+    } else if (this.state === "SPEAKING") {
+      stopAllTtsPlayback();
+      this.arm();
+    } else if (this.state === "ARMED") {
       this.pause();
     } else if (this.state === "PAUSED") {
       this.arm();
@@ -4194,7 +4357,7 @@ class _ContinuousVoiceEngine {
   }
 
   _onAudioFrame(ev) {
-    if (this.state !== "ARMED" && this.state !== "CAPTURING") return;
+    if (this.state !== "ARMED" && this.state !== "CAPTURING" && this.state !== "SPEAKING") return;
     const input = ev.inputBuffer.getChannelData(0);
     const frameCopy = new Float32Array(input.length);
     frameCopy.set(input);
@@ -4203,6 +4366,34 @@ class _ContinuousVoiceEngine {
     let sumSq = 0;
     for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
     const frameRms = Math.sqrt(sumSq / input.length);
+
+    if (this.state === "SPEAKING") {
+      this._pushPreRoll(frameCopy);
+      const bargeInThresh = Math.max(0.032, this.noiseFloor * 4.2);
+      if (frameRms > bargeInThresh) {
+        this.bargeInMs = (this.bargeInMs || 0) + frameMs;
+        if (this.bargeInMs >= 45) {
+          this.bargeInMs = 0;
+          stopAllTtsPlayback();
+          if (_audioAbortController) {
+            try { _audioAbortController.abort(); } catch (_e) {}
+            _audioAbortController = null;
+          }
+          this.capturedChunks = this.preRollChunks.slice();
+          this.capturedSamples = this.preRollSamples;
+          this.preRollChunks = [];
+          this.preRollSamples = 0;
+          this.speechDurationMs = 45;
+          this.trailingSilenceMs = 0;
+          this.onsetMs = 0;
+          this.setState("CAPTURING");
+        }
+      } else {
+        this.bargeInMs = 0;
+      }
+      return;
+    }
+    this.bargeInMs = 0;
 
     const meterPct = Math.min(1, Math.max(0.08, frameRms * 12.0)).toFixed(3);
     ["top-audio-meter-fill", "dock-audio-meter-fill", "onb-live-meter-fill"].forEach((id) => {
@@ -4326,6 +4517,39 @@ async function submitOnboardingSoundcheckAudio(wavBlob) {
   }
 }
 
+function _runWebSpeechFallbackToCopilot(turnId) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return false;
+  try {
+    const rec = new SR();
+    rec.lang = currentLanguage || "en-IN";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    let handled = false;
+    const label = document.getElementById("copilot-orb-label");
+    if (label) label.textContent = "Browser speech fallback — speak again...";
+    rec.onresult = (ev) => {
+      handled = true;
+      const text = ev?.results?.[0]?.[0]?.transcript || "";
+      if (text.trim()) {
+        sendCopilotTurn(text.trim(), turnId);
+      } else if (continuousVadEnabled) {
+        ContinuousVoiceEngine.arm();
+      }
+    };
+    rec.onerror = () => {
+      if (!handled && continuousVadEnabled) ContinuousVoiceEngine.arm();
+    };
+    rec.onend = () => {
+      if (!handled && continuousVadEnabled) ContinuousVoiceEngine.arm();
+    };
+    rec.start();
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
+
 async function submitCopilotAudio(wavBlob) {
   const label = document.getElementById("copilot-orb-label");
   if (label) label.textContent = "Transcribing...";
@@ -4334,26 +4558,49 @@ async function submitCopilotAudio(wavBlob) {
       label.textContent = "Understanding & checking math...";
     }
   }, 900);
+  const tid = _newTurnId();
+  const t0 = performance.now();
+  const ctrl = new AbortController();
+  _audioAbortController = ctrl;
   try {
     const fd = new FormData();
     fd.append("audio", wavBlob, "copilot.wav");
     fd.append("session_id", copilotSessionId);
+    fd.append("turn_id", tid);
     fd.append("ui_context", JSON.stringify({ current_page: currentPageName }));
-    const res = await fetch("/api/copilot/audio", { method: "POST", body: fd });
+    const res = await fetch("/api/copilot/audio", {
+      method: "POST",
+      headers: { "X-Idempotency-Key": tid },
+      body: fd,
+      signal: ctrl.signal,
+    });
     if (res.ok) {
       const data = await res.json();
+      _recordVoiceTurnTelemetry({
+        turn_id: tid,
+        mode: "audio",
+        e2e_ms: Math.round(performance.now() - t0),
+        ...(data.telemetry || {}),
+      });
       if (data.transcript && _handleVoiceOsCommand(data.transcript)) {
         return;
       }
       if (data.transcript) _appendCopilotBubble("user", data.transcript);
       renderCopilotResponse(data);
+    } else if (res.status === 503 && _runWebSpeechFallbackToCopilot(tid)) {
+      return;
     } else if (continuousVadEnabled) {
       ContinuousVoiceEngine.arm();
     }
   } catch (err) {
+    if (err?.name === "AbortError") return;
+    if (_runWebSpeechFallbackToCopilot(tid)) {
+      return;
+    }
     _appendCopilotBubble("ai", "Audio upload failed — use Wispr Flow dictation or retry.");
     if (continuousVadEnabled) ContinuousVoiceEngine.arm();
   } finally {
+    if (_audioAbortController === ctrl) _audioAbortController = null;
     clearTimeout(stageTimer);
     if (ContinuousVoiceEngine.state === "PROCESSING") {
       ContinuousVoiceEngine.setState(continuousVadEnabled ? "ARMED" : "PAUSED");
@@ -4367,6 +4614,8 @@ async function startCopilotOrbRecording() { ContinuousVoiceEngine.handleOrbTap()
 function stopCopilotOrbRecording() { ContinuousVoiceEngine.pause(); }
 
 function initVoiceCopilot() {
+  document.getElementById("btn-ledger-filter-all")?.addEventListener("click", () => window.setLedgerFilter("all"));
+  document.getElementById("btn-ledger-filter-credit")?.addEventListener("click", () => window.setLedgerFilter("credit_notes"));
   document.getElementById("btn-copilot-orb")?.addEventListener("click", () => ContinuousVoiceEngine.handleOrbTap());
   document.getElementById("copilot-dictate-form")?.addEventListener("submit", (e) => {
     e.preventDefault();

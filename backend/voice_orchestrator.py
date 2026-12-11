@@ -14,9 +14,9 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import case, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
-from backend.database import GoodsReceivedNote, GRNItem, Supplier, SupplierInvoice
+from backend.database import GoodsReceivedNote, GRNItem, InvoiceItem, POItem, PurchaseOrder, Supplier, SupplierInvoice
 from backend.llm_extractor import (
     NLU_MODEL,
     _parse_llm_json,
@@ -25,7 +25,12 @@ from backend.llm_extractor import (
     is_groq_configured,
 )
 from backend.reconciliation import compute_received_quantity, reconcile_line_item, round_currency
-from backend.voice_parser import extract_spoken_quantities, fast_path_voice_intent, normalize_utterance
+from backend.voice_parser import (
+    extract_return_claim_metadata,
+    extract_spoken_quantities,
+    fast_path_voice_intent,
+    normalize_utterance,
+)
 
 logger = logging.getLogger("sdtc.voice_orchestrator")
 
@@ -210,6 +215,9 @@ def _deterministic_fallback_plan(transcript: str, sess: Dict[str, Any], known_su
             matched_sup = s["name"]
             break
 
+    if any(k in low for k in ("credit note", "credit notes")):
+        return {"action": "QUERY_CREDIT_NOTES", "user_language": "ta_en", "supplier_name": matched_sup, "item": {}, "reply_text": ""}
+
     if any(k in low for k in ("risk", "pending", "loss", "dispute", "claim", "evlo", "history", "scorecard")):
         if any(k in low for k in ("all", "open disputes", "list")) and not matched_sup:
             return {"action": "LIST_OPEN_DISPUTES", "user_language": "ta_en", "supplier_name": None, "item": {}, "reply_text": ""}
@@ -308,6 +316,81 @@ async def _call_groq_orchestrator(
         return None
 
 
+def compute_credit_notes_summary(db: Session, supplier_query: Optional[str] = None) -> Dict[str, Any]:
+    """Deterministically aggregate open / unacknowledged credit note claims with aging days."""
+    q = (
+        db.query(GoodsReceivedNote)
+        .options(joinedload(GoodsReceivedNote.supplier))
+        .filter(GoodsReceivedNote.total_discrepancy_value > 0)
+        .order_by(GoodsReceivedNote.received_date.desc())
+    )
+    grns = q.all()
+    sup_filter = (supplier_query or "").strip().lower()
+    now = datetime.utcnow()
+    items: List[Dict[str, Any]] = []
+    for g in grns:
+        dispute_st = (g.dispute_status or "OPEN").upper()
+        ack_st = (g.supplier_ack_status or "PENDING").upper()
+        if dispute_st != "OPEN" and ack_st not in ("PENDING", "CONTESTED"):
+            continue
+        sup_name = g.supplier.name if g.supplier else "N/A"
+        if sup_filter and sup_filter not in sup_name.lower():
+            tokens = [t for t in sup_filter.split() if len(t) >= 4]
+            if not any(t in sup_name.lower() for t in tokens):
+                continue
+        days_pending = max(0, (now - g.received_date).days) if g.received_date else 0
+        items.append({
+            "grn_id": g.id,
+            "grn_number": g.grn_number,
+            "supplier_id": g.supplier_id,
+            "supplier_name": sup_name,
+            "claim_type": (g.claim_type or "SHORTAGE").upper(),
+            "batch_code": g.batch_code,
+            "expiry_date": g.expiry_date,
+            "disputed_amount": round_currency(float(g.total_discrepancy_value or 0.0)),
+            "dispute_status": dispute_st,
+            "supplier_ack_status": ack_st,
+            "days_pending": days_pending,
+            "reminder_count": int(g.reminder_count or 0),
+            "last_reminded_at": g.last_reminded_at.isoformat() if g.last_reminded_at else None,
+            "verify_url": f"/verify/{g.id}",
+        })
+
+    total_pending = round_currency(sum(it["disputed_amount"] for it in items))
+    oldest_days = max((it["days_pending"] for it in items), default=0)
+    return {
+        "total_pending_inr": total_pending,
+        "pending_count": len(items),
+        "oldest_pending_days": oldest_days,
+        "items": items,
+    }
+
+
+def _lookup_supplier_unit_price(db: Session, supp: Optional[Supplier]) -> float:
+    """Find latest known unit price for a supplier when logs omit explicit price."""
+    if not supp:
+        return 0.0
+    po_item = (
+        db.query(POItem)
+        .join(PurchaseOrder, POItem.po_id == PurchaseOrder.id)
+        .filter(PurchaseOrder.supplier_id == supp.id, POItem.unit_price > 0)
+        .order_by(PurchaseOrder.created_at.desc())
+        .first()
+    )
+    if po_item:
+        return float(po_item.unit_price or 0.0)
+    inv_item = (
+        db.query(InvoiceItem)
+        .join(SupplierInvoice, InvoiceItem.invoice_id == SupplierInvoice.id)
+        .filter(SupplierInvoice.supplier_id == supp.id, InvoiceItem.unit_price > 0)
+        .order_by(SupplierInvoice.created_at.desc())
+        .first()
+    )
+    if inv_item:
+        return float(inv_item.unit_price or 0.0)
+    return 0.0
+
+
 def _persist_active_preview(db: Session, sess: Dict[str, Any]) -> Dict[str, Any]:
     preview = sess.get("reconciled_preview")
     if not preview:
@@ -316,8 +399,10 @@ def _persist_active_preview(db: Session, sess: Dict[str, Any]) -> Dict[str, Any]
     supp = _resolve_supplier(db, preview.get("supplier_name"), create_if_missing=True)
     grn_num = f"GRN-{datetime.utcnow().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
     discrepancy_val = float(preview.get("discrepancy_cost") or 0.0)
-    dispute_status = "OPEN" if discrepancy_val > 0 else "NONE"
-    status = "ACCEPTED_WITH_DISCREPANCY" if discrepancy_val > 0 else "ACCEPTED"
+    claim_type = (preview.get("claim_type") or "SHORTAGE").upper()
+    is_return = claim_type in ("EXPIRED_RETURN", "DAMAGED_RETURN")
+    dispute_status = "OPEN" if (discrepancy_val > 0 or is_return) else "NONE"
+    status = "ACCEPTED_WITH_DISCREPANCY" if (discrepancy_val > 0 or is_return) else "ACCEPTED"
 
     grn = GoodsReceivedNote(
         id=str(uuid.uuid4()),
@@ -330,6 +415,10 @@ def _persist_active_preview(db: Session, sess: Dict[str, Any]) -> Dict[str, Any]
         dispute_status=dispute_status,
         total_accepted_value=float(preview.get("accepted_value") or 0.0),
         total_discrepancy_value=discrepancy_val,
+        claim_type=claim_type,
+        batch_code=preview.get("batch_code"),
+        expiry_date=preview.get("expiry_date"),
+        reminder_count=0,
     )
     grn.items = [
         GRNItem(
@@ -367,6 +456,9 @@ def _persist_active_preview(db: Session, sess: Dict[str, Any]) -> Dict[str, Any]
         "dispute_status": grn.dispute_status,
         "total_accepted_value": grn.total_accepted_value,
         "total_discrepancy_value": grn.total_discrepancy_value,
+        "claim_type": grn.claim_type,
+        "batch_code": grn.batch_code,
+        "expiry_date": grn.expiry_date,
         "item_name": preview["item_name"],
     }
 
@@ -532,12 +624,16 @@ async def process_copilot_turn(
 
     # 2. Load known suppliers snapshot for context-aware entity resolution
     known_suppliers = [{"id": s.id, "name": s.name} for s in db.query(Supplier).all()]
+    claim_meta = extract_return_claim_metadata(clean_text)
 
     t_nlu0 = time.perf_counter()
     plan = None
     path = "groq_orchestrator"
+    if "credit note" in clean_text.lower():
+        plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
+        path = "fast_deterministic"
     draft_item_ready = bool((sess.get("pending_draft") or {}).get("item_name"))
-    if draft_item_ready:
+    if not plan and draft_item_ready:
         det_plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
         det_item = det_plan.get("item") or {}
         if (
@@ -545,6 +641,12 @@ async def process_copilot_turn(
             and det_item.get("container_count")
             and det_item.get("units_per_container")
         ):
+            plan = det_plan
+            path = "fast_deterministic"
+    if not plan and claim_meta["claim_type"] in ("EXPIRED_RETURN", "DAMAGED_RETURN"):
+        det_plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
+        det_item = det_plan.get("item") or {}
+        if det_item.get("direct_received_qty") or (det_item.get("container_count") and det_item.get("units_per_container")):
             plan = det_plan
             path = "fast_deterministic"
     if not plan and is_groq_configured():
@@ -660,6 +762,36 @@ async def process_copilot_turn(
             "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
         }
 
+    if action == "QUERY_CREDIT_NOTES":
+        supp_query = plan.get("supplier_name") or None
+        cn_summary = compute_credit_notes_summary(db, supplier_query=supp_query)
+        if supp_query:
+            if cn_summary["pending_count"] > 0:
+                reply = (
+                    f"{supp_query}-la {cn_summary['pending_count']} pending credit note, "
+                    f"total ₹{cn_summary['total_pending_inr']:,.0f}, oldest {cn_summary['oldest_pending_days']} days pending."
+                )
+            else:
+                reply = f"{supp_query}-la pending credit notes illa."
+            ui_cmd = "show_supplier_card"
+        else:
+            reply = (
+                f"{cn_summary['pending_count']} pending credit notes totaling ₹{cn_summary['total_pending_inr']:,.0f}."
+            )
+            ui_cmd = "open_credit_notes_ledger"
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "action": "QUERY_CREDIT_NOTES",
+            "reply_text": reply,
+            "ui_command": ui_cmd,
+            "card_data": cn_summary,
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
     if action in ("QUERY_SUPPLIER_RISK", "LIST_OPEN_DISPUTES"):
         supp = _resolve_supplier(db, plan.get("supplier_name") or sess.get("active_supplier_name"), create_if_missing=False)
         if supp and action == "QUERY_SUPPLIER_RISK":
@@ -717,6 +849,12 @@ async def process_copilot_turn(
     elif "unit_label" not in draft_item:
         draft_item["unit_label"] = "piece"
 
+    active_claim_type = claim_meta["claim_type"]
+    if active_claim_type == "SHORTAGE" and draft.get("claim_type") in ("EXPIRED_RETURN", "DAMAGED_RETURN"):
+        active_claim_type = draft["claim_type"]
+    batch_code = claim_meta.get("batch_code") or draft.get("batch_code")
+    expiry_date = claim_meta.get("expiry_date") or draft.get("expiry_date")
+
     # Special multi-turn case: Turn 1 gave container_count=8, Turn 2 says "12 piece, 2 damaged" (LLM might put 12 in direct_received_qty or units_per_container)
     c_cnt = _safe_int(draft_item.get("container_count"), 0) or 0
     u_per = _safe_int(draft_item.get("units_per_container"), 0) or 0
@@ -729,6 +867,9 @@ async def process_copilot_turn(
     sess["pending_draft"] = {
         "supplier_name": supp_name,
         "invoice_number": inv_num,
+        "claim_type": active_claim_type,
+        "batch_code": batch_code,
+        "expiry_date": expiry_date,
         "item": draft_item,
     }
 
@@ -788,49 +929,96 @@ async def process_copilot_turn(
         sess["active_supplier_id"] = supp.id
         sess["active_supplier_name"] = supp.name
 
-    rec = reconcile_line_item(
-        item_name=item_name,
-        unit=unit_label,
-        po_qty=billed_qty,
-        invoiced_qty=billed_qty,
-        received_qty=received_qty,
-        damaged_qty=float(damaged),
-        po_unit_price=unit_price,
-        invoiced_unit_price=unit_price,
-    )
+    is_return_claim = active_claim_type in ("EXPIRED_RETURN", "DAMAGED_RETURN")
+    if is_return_claim and unit_price <= 0 and supp:
+        unit_price = _lookup_supplier_unit_price(db, supp)
 
-    preview = {
-        "supplier_name": resolved_supp_name,
-        "invoice_number": inv_num,
-        "item_name": item_name,
-        "unit_label": unit_label,
-        "billed_qty": billed_qty,
-        "unit_price": unit_price,
-        "container_count": c_cnt,
-        "units_per_container": u_per,
-        "loose_units": loose,
-        "formula": math_res["formula"],
-        "received_qty": rec.received_qty,
-        "damaged_qty": rec.damaged_qty,
-        "missing_qty": rec.missing_qty,
-        "accepted_qty": rec.accepted_qty,
-        "accepted_value": rec.accepted_value,
-        "discrepancy_cost": rec.total_discrepancy_cost,
-        "discrepancy_type": rec.discrepancy_type.value,
-        "remarks": rec.remarks,
-        "heard_transcript": clean_text,
-    }
-    sess["reconciled_preview"] = preview
+    if is_return_claim:
+        return_qty = float(received_qty)
+        credit_total = round_currency(return_qty * float(unit_price or 0.0))
+        batch_suffix = f" · Batch {batch_code}" if batch_code else ""
+        exp_suffix = f" · Exp {expiry_date}" if expiry_date else ""
+        preview = {
+            "supplier_name": resolved_supp_name,
+            "invoice_number": inv_num,
+            "item_name": item_name,
+            "unit_label": unit_label,
+            "billed_qty": return_qty,
+            "unit_price": unit_price,
+            "container_count": c_cnt,
+            "units_per_container": u_per,
+            "loose_units": loose,
+            "formula": math_res["formula"],
+            "received_qty": return_qty,
+            "damaged_qty": return_qty,
+            "missing_qty": 0.0,
+            "accepted_qty": 0.0,
+            "accepted_value": 0.0,
+            "discrepancy_cost": credit_total,
+            "discrepancy_type": active_claim_type,
+            "claim_type": active_claim_type,
+            "batch_code": batch_code,
+            "expiry_date": expiry_date,
+            "remarks": f"{active_claim_type.replace('_', ' ').title()}{batch_suffix}{exp_suffix}",
+            "heard_transcript": clean_text,
+        }
+        sess["reconciled_preview"] = preview
+        claim_label = "expired return" if active_claim_type == "EXPIRED_RETURN" else "damaged batch return"
+        reply = f"{resolved_supp_name}: {return_qty:g} {unit_label} {claim_label} logged"
+        if batch_code:
+            reply += f" (Batch {batch_code})"
+        if credit_total > 0:
+            reply += f", ₹{credit_total:,.0f} credit note due."
+        else:
+            reply += "."
+        reply += " Confirm pannava, illa label photo edukkava?"
+    else:
+        rec = reconcile_line_item(
+            item_name=item_name,
+            unit=unit_label,
+            po_qty=billed_qty,
+            invoiced_qty=billed_qty,
+            received_qty=received_qty,
+            damaged_qty=float(damaged),
+            po_unit_price=unit_price,
+            invoiced_unit_price=unit_price,
+        )
 
-    parts = [f"{resolved_supp_name}, {item_name}: {math_res['formula']} vandhirukku"]
-    if rec.missing_qty > 0:
-        parts.append(f"{rec.missing_qty:g} short")
-    if rec.damaged_qty > 0:
-        parts.append(f"{rec.damaged_qty:g} damaged")
-    summary_line = ", ".join(parts) + "."
-    if rec.total_discrepancy_cost > 0:
-        summary_line += f" Total ₹{rec.total_discrepancy_cost:,.0f} loss."
-    reply = f"{summary_line} Confirm pannava, illa photo edukkava?"
+        preview = {
+            "supplier_name": resolved_supp_name,
+            "invoice_number": inv_num,
+            "item_name": item_name,
+            "unit_label": unit_label,
+            "billed_qty": billed_qty,
+            "unit_price": unit_price,
+            "container_count": c_cnt,
+            "units_per_container": u_per,
+            "loose_units": loose,
+            "formula": math_res["formula"],
+            "received_qty": rec.received_qty,
+            "damaged_qty": rec.damaged_qty,
+            "missing_qty": rec.missing_qty,
+            "accepted_qty": rec.accepted_qty,
+            "accepted_value": rec.accepted_value,
+            "discrepancy_cost": rec.total_discrepancy_cost,
+            "discrepancy_type": rec.discrepancy_type.value,
+            "claim_type": "SHORTAGE",
+            "batch_code": batch_code,
+            "expiry_date": expiry_date,
+            "remarks": rec.remarks,
+            "heard_transcript": clean_text,
+        }
+        sess["reconciled_preview"] = preview
+
+        parts = [f"{resolved_supp_name}, {item_name}: {math_res['formula']} vandhirukku"]
+        if rec.missing_qty > 0:
+            parts.append(f"{rec.missing_qty:g} short")
+        if rec.damaged_qty > 0:
+            parts.append(f"{rec.damaged_qty:g} damaged")
+        summary_line = ", ".join(parts) + "."
+        if rec.total_discrepancy_cost > 0:
+            summary_line += f" Total ₹{rec.total_discrepancy_cost:,.0f} loss."
+        reply = f"{summary_line} Confirm pannava, illa photo edukkava?"
 
     _append_history(sess, "assistant", reply)
     total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)

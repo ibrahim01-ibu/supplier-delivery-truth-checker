@@ -2554,3 +2554,98 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); ou
     display: none !important;
   }
 }
+
+
+/* ===== Hero #2: Credit Notes Filter, Claim Pills & Remind CTA ===== */
+.ledger-credit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+.ledger-filter-group {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-elevated);
+  border-radius: 8px;
+}
+
+.ledger-filter-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  min-height: 32px;
+}
+
+.ledger-filter-btn.active {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+.ledger-credit-summary {
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ledger-credit-summary strong {
+  color: var(--state-warning);
+  font-variant-numeric: tabular-nums;
+}
+
+.claim-type-pill,
+.aging-pill,
+.sheet-claim-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.claim-type-pill.claim-expired,
+.sheet-claim-badge.claim-expired {
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--state-danger);
+}
+
+.claim-type-pill.claim-damaged,
+.sheet-claim-badge.claim-damaged {
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--state-warning);
+}
+
+.claim-type-pill.claim-shortage {
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.aging-pill {
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--state-warning);
+  margin-left: 4px;
+}
+
+.btn-remind {
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--state-warning);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
