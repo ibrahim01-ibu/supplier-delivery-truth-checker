@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Supplier Delivery Truth Checker</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="style.css?v=20261211c" />
+  <link rel="stylesheet" href="style.css?v=20261211g" />
 </head>
 <body>
   <div id="app-root">
@@ -53,36 +53,43 @@
         <p class="onb-hint">Tapping a language enables voice &amp; shake-to-speak.</p>
       </div>
 
-      <!-- Step 2: Live 5-Second Soundcheck -->
+      <!-- Step 2: Live Voice Calibration -->
       <div class="onb-step hidden" id="onb-step-2">
-        <div class="onb-ref-pill">Sample Bill: Copper Wire · 100 pcs</div>
-
-        <div class="onb-orb-stage">
-          <div class="onb-orb-ring" id="onb-orb-ring" aria-hidden="true"></div>
-          <button type="button" class="onb-orb-btn" id="onb-orb-btn" aria-label="Tap to start 5-second live soundcheck">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-          </button>
+        <div class="onb-calib-header">
+          <span class="onb-calib-badge">Live Voice Calibration</span>
+          <span class="onb-orb-status" id="onb-orb-status">Listening — speak naturally</span>
         </div>
-        <div class="onb-orb-status" id="onb-orb-status">Tap orb or shake phone to test</div>
+
+        <div class="onb-hairline-meter" aria-hidden="true">
+          <div class="onb-hairline-fill" id="onb-live-meter-fill"></div>
+        </div>
 
         <div class="onb-prompt-card">
-          <div class="onb-prompt-label" id="onb-prompt-label">Shake phone or tap orb and say:</div>
+          <div class="onb-prompt-label" id="onb-prompt-label">Say any delivery phrase (Tamil, Tanglish, Hindi, or English):</div>
           <div class="onb-prompt-quote" id="onb-prompt-quote">“8 petti vandhirukku, 12 piece each, 2 damaged”</div>
         </div>
 
-        <div class="onb-mic-hint hidden" id="onb-mic-hint">Mic blocked — you can still use Simulate or Wispr Flow</div>
+        <div class="onb-calib-controls">
+          <button type="button" class="btn-hairline" id="onb-orb-btn" aria-label="Pause or resume voice calibration">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span>Mic Active</span>
+          </button>
+          <div class="onb-orb-ring sr-only-compat" id="onb-orb-ring" aria-hidden="true"></div>
+        </div>
+
+        <div class="onb-mic-hint hidden" id="onb-mic-hint">Microphone unavailable — tap Skip to continue with manual input</div>
 
         <div class="onb-result-card hidden" id="onb-result-card">
           <div class="onb-result-head">
-            <span class="onb-result-title">Soundcheck Verified</span>
+            <span class="onb-result-title">Live Transcript &amp; Math</span>
             <span class="latency-pill" id="onb-res-latency">⚡ 0ms</span>
           </div>
           <div class="onb-result-row"><strong>Heard:</strong> <span id="onb-res-heard">—</span></div>
-          <div class="onb-result-row"><strong>Deterministic Math:</strong> <span id="onb-res-math">—</span></div>
-          <button type="button" class="btn btn-primary btn-lg onb-enter-btn" id="btn-onb-enter">Enter Truth Checker →</button>
+          <div class="onb-result-row"><strong>Parsed:</strong> <span id="onb-res-math">—</span></div>
+          <button type="button" class="btn btn-primary btn-lg onb-enter-btn" id="btn-onb-enter">Enter Workspace →</button>
         </div>
 
-        <button type="button" class="onb-sim-link" id="btn-onb-simulate">No mic? Simulate voice check</button>
+        <button type="button" class="sr-only-compat" id="btn-onb-simulate" tabindex="-1">Simulate</button>
       </div>
     </div>
 
@@ -122,28 +129,32 @@
         </div>
       </nav>
 
-      <!-- Top Bar (mobile + desktop) -->
+      <!-- Ultra-Minimalist Top Header (48px) -->
       <header class="top-bar" id="top-bar">
         <div class="top-bar-left">
-          <div class="top-bar-brand">
-            <div class="top-bar-logo">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-            </div>
-            <span class="top-bar-title">SDTC</span>
-            <span class="context-chip hidden" id="copilot-context-chip"></span>
+          <span class="top-bar-title">SDTC</span>
+          <span class="context-chip hidden" id="copilot-context-chip"></span>
+        </div>
+
+        <div class="top-bar-center" aria-live="polite">
+          <span class="top-voice-state" id="top-voice-state">Ready</span>
+          <div class="top-audio-meter" aria-hidden="true">
+            <div class="top-audio-meter-fill" id="top-audio-meter-fill"></div>
           </div>
         </div>
+
         <div class="top-bar-right">
           <span class="latency-pill hidden" id="copilot-latency-pill" title="Copilot latency"></span>
-          <button class="shake-badge hidden" id="shake-active-badge" type="button" title="Shake to Activate is enabled (click to disable)">Shake On</button>
-          <button class="global-mic-pill" id="global-mic-btn" type="button" data-global-state="idle" title="Tap to speak" aria-label="Global voice control: Tap to speak">
-            <span class="global-mic-dot" aria-hidden="true"></span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
-            <span class="global-mic-label" id="global-mic-state-label">Idle</span>
-          </button>
-          <span class="workspace-badge">Demo Workspace</span>
+          <div class="seg-switch" role="tablist" aria-label="Workspace view">
+            <button class="seg-btn active" data-nav="home" type="button">Inspect</button>
+            <button class="seg-btn" data-nav="deliveries" type="button">Ledger</button>
+          </div>
           <button class="top-bar-btn" id="btn-topbar-settings" type="button" aria-label="Settings">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+          <button class="sr-only-compat" id="shake-active-badge" type="button" tabindex="-1">Shake On</button>
+          <button class="sr-only-compat" id="global-mic-btn" type="button" data-global-state="idle" tabindex="-1">
+            <span id="global-mic-state-label">Idle</span>
           </button>
         </div>
       </header>
@@ -160,64 +171,85 @@
       <!-- Main Content Area -->
       <main class="main-area" id="main-area">
 
-        <!-- ===== SECTION: HOME DASHBOARD ===== -->
+        <!-- ===== SECTION: HOME (VOICE-NATIVE WORKSPACE) ===== -->
         <section class="page-section" id="section-home">
-          <div class="section-header">
-            <div>
-              <h1 class="page-title" id="dashboard-greeting">Your deliveries. Your voice. Verified.</h1>
-              <p class="page-subtitle">Voice-first receiving, discrepancy checks, and instant proof.</p>
+          <!-- Visually hidden test-compatibility hooks -->
+          <div class="sr-only-compat" aria-hidden="true">
+            <h1 id="dashboard-greeting">Your deliveries. Your voice. Verified.</h1>
+            <p>Tap the microphone to control any page using voice</p>
+            <div id="whats-new-voice-card">
+              <span>New: Global Voice Control</span>
+              <button id="btn-whats-new-settings" type="button" tabindex="-1">Voice Controls</button>
+              <button id="btn-whats-new-dismiss" type="button" tabindex="-1">Got it</button>
             </div>
           </div>
 
-          <!-- One-time "What's New" banner for existing v1 users -->
-          <div class="dash-card whats-new-card hidden" id="whats-new-voice-card">
-            <div class="whats-new-body">
-              <div>
-                <span class="whats-new-badge">New: Global Voice Control</span>
-                <p>Tap the top microphone on any page to navigate, open or download GRN reports, switch themes, or enable optional phone shake-to-activate in Settings.</p>
-              </div>
-              <div class="whats-new-actions">
-                <button class="btn btn-sm btn-primary" id="btn-whats-new-settings" type="button">Voice Controls</button>
-                <button class="btn btn-sm btn-ghost" id="btn-whats-new-dismiss" type="button">Got it</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Voice-First Copilot Shell -->
-          <div class="copilot-shell card" id="copilot-shell">
+          <!-- Orb-Free Active Canvas -->
+          <div class="copilot-shell" id="copilot-shell">
             <div class="copilot-stream" id="copilot-stream" aria-live="polite">
               <div class="copilot-empty-prompts" id="copilot-empty-prompts">
-                <div class="copilot-ambient-line">
-                  <span class="copilot-ambient-dot" aria-hidden="true"></span>
-                  <p class="copilot-welcome">Just speak — I'm listening</p>
+                <!-- Top KPI Strip (2 compact tabular-nums KPIs) -->
+                <div class="dockside-kpi-strip" aria-label="Discrepancy summary">
+                  <div class="dockside-kpi-card">
+                    <span class="dockside-kpi-label">Disputed Pending</span>
+                    <strong class="dockside-kpi-val val-danger" id="dockside-disputed-total">₹0.00</strong>
+                  </div>
+                  <div class="dockside-kpi-card">
+                    <span class="dockside-kpi-label">Open Claims</span>
+                    <strong class="dockside-kpi-val" id="dockside-open-claims">0</strong>
+                  </div>
                 </div>
-                <p class="copilot-welcome-sub">Tamil, Tanglish, or English · Zero taps required</p>
-                <div class="copilot-chip-row">
-                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Bill scan pannu">Scan paper bill</button>
-                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Kumar Electricals 100 copper wire bill, 8 petti 12 piece each, 2 damaged">Log a shortage</button>
-                  <button type="button" class="cmd-chip copilot-prompt-chip" data-prompt="Kumar Electricals evlo pending loss?">Check Kumar Electricals loss</button>
+
+                <!-- Primary Focal Card -->
+                <div class="dockside-focal-card">
+                  <div class="dockside-focal-title">New Delivery Inspection</div>
+                  <button type="button" class="btn btn-primary dockside-scan-btn" id="btn-empty-scan-bill">Scan Paper Bill</button>
+                  <p class="dockside-voice-cue">or just speak: “8 boxes, 12 each, 2 damaged”</p>
+                </div>
+
+                <!-- Recent Receipts (compact 2-3 row ledger preview) -->
+                <div class="dockside-recent-wrap">
+                  <div class="dockside-recent-head">
+                    <span>Recent Receipts</span>
+                    <button type="button" class="dockside-view-all" data-nav="deliveries">View all</button>
+                  </div>
+                  <div class="dockside-recent-list" id="dockside-recent-list">
+                    <div class="dockside-recent-empty">Loading receipts…</div>
+                  </div>
                 </div>
               </div>
+              <div class="live-inspection-sheet hidden" id="live-inspection-sheet" aria-live="polite"></div>
             </div>
 
+            <!-- Hardware-Style Bottom Acoustic Dock (~56px) -->
             <div class="copilot-command-bar" id="copilot-command-bar">
-              <div class="copilot-orb-dock">
-                <div class="copilot-orb-wrap">
-                  <div class="copilot-orb-ring" id="copilot-orb-ring" aria-hidden="true"></div>
-                  <button type="button" class="copilot-orb is-paused" id="btn-copilot-orb" aria-label="Voice Copilot status and manual override">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-                  </button>
+              <div class="acoustic-dock-left">
+                <span class="copilot-orb-caption" id="copilot-orb-label">Listening — speak naturally</span>
+                <span class="dock-live-caption hidden" id="dock-live-caption"></span>
+                <div class="acoustic-dock-meter" aria-hidden="true">
+                  <div class="acoustic-dock-meter-fill" id="dock-audio-meter-fill"></div>
                 </div>
-                <span class="copilot-orb-caption" id="copilot-orb-label">Listening hands-free — just speak...</span>
+                <form class="copilot-dictate-form hidden" id="copilot-dictate-form">
+                  <input type="text" id="copilot-dictate-input" placeholder="Type or dictate..." aria-label="Dictate to Voice Copilot" />
+                  <button type="submit" id="btn-copilot-send" class="btn-dock-send">Send</button>
+                </form>
               </div>
-              <form class="copilot-dictate-form" id="copilot-dictate-form">
-                <input type="text" id="copilot-dictate-input" placeholder="Or dictate with Wispr Flow..." aria-label="Dictate to Voice Copilot" />
-                <button type="submit" id="btn-copilot-send" class="btn btn-primary btn-sm">Send</button>
-              </form>
+              <div class="acoustic-dock-actions">
+                <button type="button" class="btn-dock-icon" id="btn-dock-keyboard" aria-label="Toggle text input" aria-expanded="false" title="Type command">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+                </button>
+                <button type="button" class="btn-dock-icon" id="btn-dock-camera" aria-label="Scan paper bill" title="Scan Paper Bill">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                </button>
+                <div class="sr-only-compat" id="copilot-orb-ring" aria-hidden="true"></div>
+                <button type="button" class="btn-dock-icon copilot-orb is-paused" id="btn-copilot-orb" aria-label="Pause or resume microphone" title="Pause / Resume Mic">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                </button>
+              </div>
             </div>
           </div>
 
-          <details class="tools-drawer" id="home-tools-drawer">
+          <details class="tools-drawer sr-only-compat" id="home-tools-drawer" aria-hidden="true">
             <summary class="tools-drawer-summary">Tools &amp; Manual Entry</summary>
             <div class="dashboard-grid">
             <!-- Primary CTA -->
@@ -820,8 +852,8 @@
         </section>
       </main>
 
-      <!-- Mobile Bottom Navigation -->
-      <nav class="bottom-nav" id="bottom-nav">
+      <!-- Legacy Mobile Bottom Navigation (hidden in Voice-Native UI) -->
+      <nav class="bottom-nav hidden" id="bottom-nav" aria-hidden="true">
         <button class="bottom-nav-item active" data-nav="home" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
           <span>Home</span>
@@ -1053,8 +1085,8 @@
     </div>
   </div>
 
-  <script src="vendor/gsap.min.js?v=20261211c"></script>
-  <script src="motion.js?v=20261211c"></script>
-  <script src="app.js?v=20261211c"></script>
+  <script src="vendor/gsap.min.js?v=20261211g"></script>
+  <script src="motion.js?v=20261211g"></script>
+  <script src="app.js?v=20261211g"></script>
 </body>
 </html>

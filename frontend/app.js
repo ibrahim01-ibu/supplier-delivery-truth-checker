@@ -952,6 +952,17 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-onb-skip")?.addEventListener("click", () => enterWorkspace("home", true));
   document.getElementById("btn-onb-enter")?.addEventListener("click", () => enterWorkspace("home", true));
   document.getElementById("onb-orb-btn")?.addEventListener("click", () => ContinuousVoiceEngine.handleOrbTap());
+  document.getElementById("btn-empty-scan-bill")?.addEventListener("click", () => openInAppCamera("invoice"));
+  document.getElementById("btn-dock-camera")?.addEventListener("click", () => openInAppCamera("invoice"));
+  document.getElementById("btn-dock-keyboard")?.addEventListener("click", () => {
+    const form = document.getElementById("copilot-dictate-form");
+    const btn = document.getElementById("btn-dock-keyboard");
+    if (!form) return;
+    const willShow = form.classList.contains("hidden");
+    form.classList.toggle("hidden", !willShow);
+    btn?.setAttribute("aria-expanded", String(willShow));
+    if (willShow) document.getElementById("copilot-dictate-input")?.focus();
+  });
   document.getElementById("btn-onb-simulate")?.addEventListener("click", () => {
     const cfg = _ONB_SAMPLE_PHRASES[_onbSelectedLang] || _ONB_SAMPLE_PHRASES["ta-IN"];
     runSoundcheckDryRun(cfg.simulate);
@@ -2348,6 +2359,45 @@ async function loadGRNHistory() {
   try {
     const res = await fetch("/api/grns", { cache: "no-store" });
     const grns = await res.json();
+
+    // Populate Dockside Overview KPIs & compact 3-row Recent Receipts
+    const disputedEl = document.getElementById("dockside-disputed-total");
+    const openClaimsEl = document.getElementById("dockside-open-claims");
+    const dockRecentEl = document.getElementById("dockside-recent-list");
+    const openGrns = grns.filter((g) => (g.dispute_status || (g.total_discrepancy_value > 0 ? "OPEN" : "NONE")) === "OPEN");
+    const totalPendingDisputed = openGrns.reduce((acc, g) => acc + Number(g.total_discrepancy_value || 0), 0);
+    if (disputedEl) {
+      disputedEl.textContent = `₹${totalPendingDisputed.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+    if (openClaimsEl) {
+      openClaimsEl.textContent = String(openGrns.length);
+    }
+    if (dockRecentEl) {
+      if (grns.length === 0) {
+        dockRecentEl.innerHTML = `<div class="dockside-recent-empty">No receipts recorded yet.</div>`;
+      } else {
+        dockRecentEl.innerHTML = grns.slice(0, 3).map((g) => {
+          const dispVal = Number(g.total_discrepancy_value || 0);
+          const isClean = dispVal === 0;
+          const status = g.dispute_status || (isClean ? "CLEAN" : "OPEN");
+          const badgeClass = isClean ? "badge-clean" : "badge-discrepancy";
+          const safeId = String(g.id || "").replace(/'/g, "\\'");
+          const safeNum = String(g.grn_number || "").replace(/'/g, "\\'");
+          return `
+            <button type="button" class="dockside-recent-row" onclick="viewSpecificGRN('${safeId}', '${safeNum}')">
+              <span class="dockside-row-main">
+                <span class="dockside-row-supplier">${g.supplier_name || "Supplier"}</span>
+                <span class="dockside-row-sub">${g.grn_number || ""}</span>
+              </span>
+              <span class="dockside-row-right">
+                <span class="status-badge ${badgeClass}">${status}</span>
+                <span class="dockside-row-amt ${isClean ? "" : "val-danger"}">₹${dispVal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+              </span>
+            </button>
+          `;
+        }).join("");
+      }
+    }
     if (dashRecentEl) {
       if (grns.length === 0) {
         dashRecentEl.innerHTML = `
@@ -3379,7 +3429,7 @@ async function speakCopilotReply(text, langOrAutoRearm = false, onEndCallback = 
       setTimeout(() => {
         const onbFlow = document.getElementById("onboarding-flow");
         const onbActive = onbFlow && !onbFlow.classList.contains("hidden");
-        if (onbActive || currentPageName === "home") {
+        if (onbActive || ["home", "deliveries", "settings"].includes(currentPageName)) {
           ContinuousVoiceEngine.arm();
         }
       }, 180);
@@ -3439,20 +3489,292 @@ function _scheduleCopilotRearm() {
   }, 6000);
 }
 
-function _appendCopilotBubble(role, text) {
-  const stream = document.getElementById("copilot-stream");
-  if (!stream || !text) return;
+let _knownSuppliersCache = [];
+const _inspectionSheetState = {
+  active: false,
+  mode: "receive",
+  supplierName: "",
+  itemName: "",
+  invoiceNumber: "",
+  formula: "",
+  receivedQty: 0,
+  missingQty: 0,
+  damagedQty: 0,
+  discrepancyCost: 0,
+  acceptedValue: 0,
+  grnId: null,
+  grnNumber: "",
+  disputeStatus: "",
+  statusBadge: "IN PROGRESS",
+  heardTranscript: "",
+  systemReply: "",
+  openClaimsCount: 0,
+  totalDeliveries: 0,
+};
+
+async function _ensureKnownSuppliersLoaded() {
+  if (_knownSuppliersCache.length > 0) return _knownSuppliersCache;
+  try {
+    const res = await fetch("/api/suppliers", { cache: "no-store" });
+    if (res.ok) {
+      const list = await res.json();
+      if (Array.isArray(list)) _knownSuppliersCache = list;
+    }
+  } catch (_) {}
+  return _knownSuppliersCache;
+}
+
+function resetInspectionSheet() {
+  Object.assign(_inspectionSheetState, {
+    active: false,
+    mode: "receive",
+    supplierName: "",
+    itemName: "",
+    invoiceNumber: "",
+    formula: "",
+    receivedQty: 0,
+    missingQty: 0,
+    damagedQty: 0,
+    discrepancyCost: 0,
+    acceptedValue: 0,
+    grnId: null,
+    grnNumber: "",
+    disputeStatus: "",
+    statusBadge: "IN PROGRESS",
+    heardTranscript: "",
+    systemReply: "",
+    openClaimsCount: 0,
+    totalDeliveries: 0,
+  });
+  const sheet = document.getElementById("live-inspection-sheet");
+  if (sheet) {
+    sheet.classList.add("hidden");
+    sheet.innerHTML = "";
+  }
+  const caption = document.getElementById("dock-live-caption");
+  if (caption) {
+    caption.textContent = "";
+    caption.classList.add("hidden");
+  }
+  document.getElementById("copilot-context-chip")?.classList.add("hidden");
+  document.getElementById("copilot-empty-prompts")?.classList.remove("hidden");
+}
+
+function _setDockLiveCaption(text) {
+  const caption = document.getElementById("dock-live-caption");
+  if (!caption || !text) return;
+  caption.textContent = text;
+  caption.classList.remove("hidden");
+}
+
+function renderLiveInspectionSheet() {
+  const sheet = document.getElementById("live-inspection-sheet");
+  if (!sheet) return;
+  if (!_inspectionSheetState.active) {
+    sheet.classList.add("hidden");
+    return;
+  }
   document.getElementById("copilot-empty-prompts")?.classList.add("hidden");
-  const div = document.createElement("div");
-  div.className = role === "user" ? "copilot-msg copilot-msg-user" : "copilot-msg copilot-msg-ai";
-  div.textContent = text;
-  stream.appendChild(div);
-  stream.scrollTop = stream.scrollHeight;
+  sheet.classList.remove("hidden");
+
+  const s = _inspectionSheetState;
+  const ctxChip = document.getElementById("copilot-context-chip");
+  if (ctxChip && s.supplierName) {
+    ctxChip.textContent = s.supplierName;
+    ctxChip.classList.remove("hidden");
+  }
+
+  if (s.mode === "supplier_risk") {
+    sheet.innerHTML = `
+      <div class="sheet-header">
+        <span class="sheet-title">${s.supplierName || "Supplier Risk Ledger"}</span>
+        <div class="sheet-header-right">
+          <span class="badge">${s.openClaimsCount} OPEN</span>
+          <button type="button" class="btn-sheet-cancel" id="btn-sheet-cancel">Cancel / New</button>
+        </div>
+      </div>
+      <div class="sheet-rows">
+        <div class="sheet-row">
+          <span class="sheet-label">Deliveries</span>
+          <span class="sheet-val sheet-mono">${s.totalDeliveries ?? "—"}</span>
+        </div>
+        <div class="sheet-row">
+          <span class="sheet-label">Disputed Pending</span>
+          <span class="sheet-val sheet-mono val-danger">₹${Number(s.discrepancyCost || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+        </div>
+      </div>
+    `;
+    document.getElementById("btn-sheet-cancel")?.addEventListener("click", resetInspectionSheet);
+    return;
+  }
+
+  const supplierChipsHtml = (!s.supplierName && _knownSuppliersCache.length > 0)
+    ? `<div class="sheet-supplier-chips">${_knownSuppliersCache.slice(0, 4).map((sup) => {
+        const safe = String(sup.name || "").replace(/"/g, "&quot;");
+        return `<button type="button" class="sheet-sup-chip" data-sup-name="${safe}">${safe}</button>`;
+      }).join("")}</div>`
+    : "";
+
+  const supplierHtml = s.supplierName
+    ? `<span class="sheet-val">${s.supplierName}</span>`
+    : `<span class="sheet-val sheet-placeholder">Listening for supplier name...</span>${supplierChipsHtml}`;
+
+  const itemHtml = s.itemName
+    ? `<span class="sheet-val">${s.invoiceNumber ? `${s.invoiceNumber} · ` : ""}${s.itemName}</span>`
+    : `<button type="button" class="btn-hairline sheet-inline-scan" id="btn-sheet-scan">Scan Paper Bill</button>`;
+
+  const countText = s.receivedQty > 0
+    ? `${s.formula || s.receivedQty} = ${s.receivedQty} · ${s.missingQty} short · ${s.damagedQty} damaged`
+    : (s.heardTranscript ? `Heard: “${s.heardTranscript}”` : "Waiting for physical count...");
+
+  const disputedAmt = Number(s.discrepancyCost || 0);
+  const actionsHtml = s.grnId
+    ? `
+      <button type="button" class="btn btn-sm btn-secondary copilot-ev-btn">Capture Evidence Photo</button>
+      <button type="button" class="btn btn-sm btn-primary copilot-wa-btn">Open WhatsApp</button>
+      <button type="button" class="btn btn-sm btn-ghost copilot-export-btn">Export Tally / AP JSON</button>
+    `
+    : (s.receivedQty > 0
+      ? `
+        <button type="button" class="btn btn-sm btn-primary copilot-confirm-btn">Confirm &amp; Save GRN</button>
+        <button type="button" class="btn btn-sm btn-secondary copilot-photo-btn">Take Evidence Photo</button>
+      `
+      : "");
+
+  sheet.innerHTML = `
+    <div class="sheet-header">
+      <span class="sheet-title">Live Inspection</span>
+      <div class="sheet-header-right">
+        <span class="badge">${s.statusBadge || "IN PROGRESS"}</span>
+        <button type="button" class="btn-sheet-cancel" id="btn-sheet-cancel">Cancel / New</button>
+      </div>
+    </div>
+    <div class="sheet-rows">
+      <div class="sheet-row sheet-row-stack">
+        <span class="sheet-label">Supplier</span>
+        ${supplierHtml}
+      </div>
+      <div class="sheet-row">
+        <span class="sheet-label">Invoice / Item</span>
+        ${itemHtml}
+      </div>
+      <div class="sheet-row">
+        <span class="sheet-label">Physical Count &amp; Damage</span>
+        <span class="sheet-val sheet-mono">${countText}</span>
+      </div>
+      <div class="sheet-row sheet-row-total">
+        <span class="sheet-label">${s.grnId ? `Saved ${s.grnNumber || "GRN"} · Disputed` : "Disputed Total"}</span>
+        <span class="sheet-val sheet-total-val sheet-mono val-danger">₹${disputedAmt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+      </div>
+    </div>
+    ${actionsHtml ? `<div class="sheet-actions">${actionsHtml}</div>` : ""}
+  `;
+
+  document.getElementById("btn-sheet-cancel")?.addEventListener("click", resetInspectionSheet);
+  document.getElementById("btn-sheet-scan")?.addEventListener("click", () => openInAppCamera("invoice"));
+  sheet.querySelectorAll(".sheet-sup-chip").forEach((btn) => {
+    btn.addEventListener("click", () => sendCopilotTurn(btn.getAttribute("data-sup-name") || ""));
+  });
+  sheet.querySelector(".copilot-confirm-btn")?.addEventListener("click", () => sendCopilotTurn("confirm"));
+  sheet.querySelector(".copilot-photo-btn")?.addEventListener("click", () => openInAppCamera("evidence"));
+  sheet.querySelector(".copilot-ev-btn")?.addEventListener("click", () => {
+    currentGRNId = s.grnId || currentGRNId;
+    openInAppCamera("evidence");
+  });
+  sheet.querySelector(".copilot-wa-btn")?.addEventListener("click", () => {
+    const grnId = s.grnId || currentGRNId;
+    const verifyLine = grnId ? `\nVerify & Respond: ${window.location.origin}/verify/${encodeURIComponent(grnId)}` : "";
+    const txt = encodeURIComponent(`SDTC Discrepancy Memo ${s.grnNumber || ""}\nSupplier: ${s.supplierName || ""}\nDisputed: ₹${disputedAmt.toFixed(2)}${verifyLine}`);
+    window.open(`https://wa.me/?text=${txt}`, "_blank", "noopener");
+  });
+  sheet.querySelector(".copilot-export-btn")?.addEventListener("click", () => {
+    if (s.grnId) exportGRNPackage(s.grnId, s.grnNumber || s.grnId);
+  });
+}
+
+function _handleVoiceOsCommand(transcript) {
+  const low = String(transcript || "").toLowerCase().trim();
+  if (!low) return false;
+
+  const hasNegation = /\b(don't|dont|do not|never|vendam|venam)\b/.test(low);
+  if (hasNegation) return false;
+
+  const respondOs = (reply, rearm = true) => {
+    _setDockLiveCaption(reply);
+    speakCopilotReply(reply, rearm);
+    return true;
+  };
+
+  if (/\b(ledger kaatu|ledger paakanum|open ledger|show ledger|ledger|deliveries|delivery history|history)\b/.test(low)) {
+    navigateTo("deliveries");
+    return respondOs("Opened Ledger", true);
+  }
+  if (/\b(settings-ku po|settings ku po|open settings|settings)\b/.test(low)) {
+    navigateTo("settings");
+    return respondOs("Opened Settings", true);
+  }
+  if (/\b(home-ku po|home ku po|back to inspect|inspect|home)\b/.test(low)) {
+    navigateTo("home");
+    return respondOs("Back to Inspect", true);
+  }
+  if (/\b(scan bill|bill scan pannu|open camera|scan invoice)\b/.test(low)) {
+    _setDockLiveCaption("Opening camera...");
+    openInAppCamera("invoice");
+    return true;
+  }
+  if (/\b(dark mode|dark mode maathu|dark theme)\b/.test(low)) {
+    applyTheme("dark");
+    return respondOs("Dark mode enabled", true);
+  }
+  if (/\b(light mode|light mode podu|light mode maathu|light theme)\b/.test(low)) {
+    applyTheme("light");
+    return respondOs("Light mode enabled", true);
+  }
+  if (/\b(enable shake|shake on pannu)\b/.test(low)) {
+    const tgl = document.getElementById("toggle-shake-activate");
+    if (tgl) tgl.checked = true;
+    enableShakeActivation();
+    return respondOs("Shake enabled", true);
+  }
+  if (/\b(disable shake|shake off pannu)\b/.test(low)) {
+    const tgl = document.getElementById("toggle-shake-activate");
+    if (tgl) tgl.checked = false;
+    disableShakeActivation();
+    return respondOs("Shake disabled", true);
+  }
+  if (/\b(reset demo|demo reset pannu)\b/.test(low)) {
+    document.getElementById("btn-reset-demo")?.click();
+    return respondOs("Demo data reset", true);
+  }
+  if (/\b(stop listening|pause mic|mic off pannu)\b/.test(low)) {
+    ContinuousVoiceEngine.pause();
+    _setDockLiveCaption("Mic paused");
+    speakCopilotReply("Mic paused", false);
+    return true;
+  }
+  return false;
+}
+
+function _appendCopilotBubble(role, text) {
+  if (!text) return;
+  if (role === "user") {
+    _setDockLiveCaption(`You: ${text}`);
+    _inspectionSheetState.active = true;
+    _inspectionSheetState.heardTranscript = text;
+    _ensureKnownSuppliersLoaded().then(() => renderLiveInspectionSheet());
+    renderLiveInspectionSheet();
+  } else {
+    _inspectionSheetState.systemReply = text;
+    _setDockLiveCaption(text);
+  }
 }
 
 function renderCopilotResponse(data) {
-  const stream = document.getElementById("copilot-stream");
   if (!data) return;
+  if (data.transcript && _handleVoiceOsCommand(data.transcript)) {
+    return;
+  }
+
   const pill = document.getElementById("copilot-latency-pill");
   if (pill && data.timing_ms) {
     const ms = Math.round(Number(data.timing_ms.total_ms ?? data.timing_ms.nlu_ms ?? 0));
@@ -3460,99 +3782,62 @@ function renderCopilotResponse(data) {
     pill.textContent = `⚡ ${ms}ms (${tag})`;
     pill.classList.remove("hidden");
   }
-  if (data.reply_text) _appendCopilotBubble("ai", data.reply_text);
+  if (data.reply_text) {
+    _setDockLiveCaption(data.reply_text);
+    _inspectionSheetState.systemReply = data.reply_text;
+  }
 
-  if (stream && data.ui_command === "show_reconciliation_card" && data.card_data) {
+  if (data.ui_command === "show_reconciliation_card" && data.card_data) {
     const c = data.card_data;
-    const ctxChip = document.getElementById("copilot-context-chip");
-    if (ctxChip && c.supplier_name) {
-      ctxChip.textContent = c.supplier_name;
-      ctxChip.classList.remove("hidden");
-    }
-    const card = document.createElement("div");
-    card.className = "copilot-inline-card copilot-receipt-card";
-    const missingQty = Number(c.missing_qty || 0);
-    const damagedQty = Number(c.damaged_qty || 0);
-    const disputedAmt = Number(c.discrepancy_cost || 0);
-    card.innerHTML = `
-      <div class="copilot-inline-title">
-        <span>${c.supplier_name || "Supplier"} · ${c.item_name || "Goods"}</span>
-        <span class="badge">${c.discrepancy_type || "READY"}</span>
-      </div>
-      <div class="receipt-equation-hero">${c.formula || c.received_qty} received</div>
-      <div class="receipt-strip">
-        <span class="math-pill math-pill-short">Short: ${missingQty}</span>
-        <span class="math-pill math-pill-damaged">Damaged: ${damagedQty}</span>
-        <span class="math-pill math-pill-loss">Disputed: <strong class="receipt-rupee-val">₹0.00</strong></span>
-      </div>
-      <div class="copilot-inline-meta">
-        <span><strong>Heard:</strong> "${c.heard_transcript || data.transcript || ""}"</span>
-      </div>
-      <div class="copilot-inline-actions">
-        <button type="button" class="btn btn-sm btn-primary copilot-confirm-btn">Confirm &amp; Save GRN</button>
-        <button type="button" class="btn btn-sm btn-secondary copilot-photo-btn">Take Evidence Photo</button>
-      </div>
-    `;
-    card.querySelector(".copilot-confirm-btn")?.addEventListener("click", () => sendCopilotTurn("confirm"));
-    card.querySelector(".copilot-photo-btn")?.addEventListener("click", () => {
-      openInAppCamera("evidence");
+    Object.assign(_inspectionSheetState, {
+      active: true,
+      mode: "receive",
+      supplierName: c.supplier_name || _inspectionSheetState.supplierName,
+      itemName: c.item_name || _inspectionSheetState.itemName,
+      invoiceNumber: c.invoice_number || _inspectionSheetState.invoiceNumber,
+      formula: c.formula || "",
+      receivedQty: Number(c.received_qty || 0),
+      missingQty: Number(c.missing_qty || 0),
+      damagedQty: Number(c.damaged_qty || 0),
+      discrepancyCost: Number(c.discrepancy_cost || 0),
+      statusBadge: c.discrepancy_type || "READY",
+      heardTranscript: c.heard_transcript || data.transcript || _inspectionSheetState.heardTranscript,
+      grnId: null,
     });
-    stream.appendChild(card);
-    stream.scrollTop = stream.scrollHeight;
-    window.SDTCMotion?.animateCardEntrance(card);
-    window.SDTCMotion?.animateRupeeValue(card.querySelector(".receipt-rupee-val"), disputedAmt);
-  } else if (stream && data.ui_command === "show_evidence_share_card" && data.card_data) {
+    renderLiveInspectionSheet();
+    window.SDTCMotion?.animateRupeeValue(
+      document.querySelector("#live-inspection-sheet .sheet-total-val"),
+      Number(c.discrepancy_cost || 0)
+    );
+  } else if (data.ui_command === "show_evidence_share_card" && data.card_data) {
     const c = data.card_data;
-    const card = document.createElement("div");
-    card.className = "copilot-inline-card copilot-receipt-card";
-    card.innerHTML = `
-      <div class="copilot-inline-title">
-        <span>Saved ${c.grn_number || "GRN"}</span>
-        <span class="badge">${c.dispute_status || "SAVED"}</span>
-      </div>
-      <div class="receipt-strip">
-        <span class="math-pill math-pill-ok">Accepted: ₹${Number(c.total_accepted_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
-        <span class="math-pill math-pill-loss">Disputed: <strong class="receipt-rupee-val">₹0.00</strong></span>
-      </div>
-      <div class="copilot-inline-actions">
-        <button type="button" class="btn btn-sm btn-secondary copilot-ev-btn">Capture Evidence Photo</button>
-        <button type="button" class="btn btn-sm btn-primary copilot-wa-btn">Open WhatsApp (Text)</button>
-      </div>
-    `;
-    card.querySelector(".copilot-ev-btn")?.addEventListener("click", () => {
-      currentGRNId = c.grn_id || currentGRNId;
-      openInAppCamera("evidence");
+    Object.assign(_inspectionSheetState, {
+      active: true,
+      mode: "receive",
+      supplierName: c.supplier_name || _inspectionSheetState.supplierName,
+      grnId: c.grn_id || currentGRNId,
+      grnNumber: c.grn_number || "GRN",
+      disputeStatus: c.dispute_status || "SAVED",
+      statusBadge: c.dispute_status || "SAVED",
+      acceptedValue: Number(c.total_accepted_value || 0),
+      discrepancyCost: Number(c.total_discrepancy_value || 0),
     });
-    card.querySelector(".copilot-wa-btn")?.addEventListener("click", () => {
-      const grnId = c.grn_id || currentGRNId;
-      const verifyLine = grnId ? `\nVerify & Respond: ${window.location.origin}/verify/${encodeURIComponent(grnId)}` : "";
-      const txt = encodeURIComponent(`SDTC Discrepancy Memo ${c.grn_number || ""}\nSupplier: ${c.supplier_name || ""}\nDisputed: ₹${Number(c.total_discrepancy_value || 0).toFixed(2)}${verifyLine}`);
-      window.open(`https://wa.me/?text=${txt}`, "_blank", "noopener");
-    });
-    stream.appendChild(card);
-    stream.scrollTop = stream.scrollHeight;
-    window.SDTCMotion?.animateCardEntrance(card);
-    window.SDTCMotion?.animateRupeeValue(card.querySelector(".receipt-rupee-val"), Number(c.total_discrepancy_value || 0));
+    renderLiveInspectionSheet();
     loadGRNHistory();
     loadSupplierReliabilityCard();
-  } else if (stream && data.ui_command === "show_supplier_card" && data.card_data) {
+  } else if (data.ui_command === "show_supplier_card" && data.card_data) {
     const c = data.card_data;
-    const card = document.createElement("div");
-    card.className = "copilot-inline-card copilot-receipt-card";
-    card.innerHTML = `
-      <div class="copilot-inline-title">
-        <span>${c.supplier_name || "Supplier Risk Scorecard"}</span>
-        <span class="badge">${c.open_claims_count || 0} OPEN</span>
-      </div>
-      <div class="receipt-strip">
-        <span class="math-pill math-pill-ok">Deliveries: ${c.total_deliveries ?? "—"}</span>
-        <span class="math-pill math-pill-loss">Disputed: <strong class="receipt-rupee-val">₹0.00</strong></span>
-      </div>
-    `;
-    stream.appendChild(card);
-    stream.scrollTop = stream.scrollHeight;
-    window.SDTCMotion?.animateCardEntrance(card);
-    window.SDTCMotion?.animateRupeeValue(card.querySelector(".receipt-rupee-val"), Number(c.total_disputed_value || 0));
+    Object.assign(_inspectionSheetState, {
+      active: true,
+      mode: "supplier_risk",
+      supplierName: c.supplier_name || "Supplier Risk Ledger",
+      openClaimsCount: Number(c.open_claims_count || 0),
+      totalDeliveries: c.total_deliveries ?? "—",
+      discrepancyCost: Number(c.total_disputed_value || 0),
+    });
+    renderLiveInspectionSheet();
+  } else if (data.transcript && _inspectionSheetState.active) {
+    _ensureKnownSuppliersLoaded().then(() => renderLiveInspectionSheet());
   }
 
   if (data.ui_command === "open_invoice_scan") {
@@ -3570,6 +3855,7 @@ function renderCopilotResponse(data) {
 async function sendCopilotTurn(transcript) {
   const clean = (transcript || "").trim();
   if (!clean) return;
+  if (_handleVoiceOsCommand(clean)) return;
   _appendCopilotBubble("user", clean);
   playEarcon("blip");
   try {
@@ -3654,26 +3940,26 @@ function _renderSoundcheckResult(data) {
   const recQty = Number(c.received_qty ?? 0);
   const transcript = String(c.heard_transcript || data.transcript || "").trim();
   if (data.empty_asr || !transcript) {
-    if (statusEl) statusEl.textContent = "No speech detected — speak clearly or tap Simulate";
-    return;
-  }
-  if (recQty <= 0) {
-    if (statusEl) statusEl.textContent = `Heard "${transcript}" — could not parse quantity. Try again or tap Simulate.`;
+    if (statusEl) statusEl.textContent = "No speech detected — speak clearly or tap Skip";
     return;
   }
 
   if (heardEl) heardEl.textContent = `"${transcript}"`;
   if (mathEl) {
-    const disputedVal = Number(c.discrepancy_cost ?? c.disputed_value ?? 0);
-    const disputedSuffix = disputedVal > 0
-      ? ` · ₹${disputedVal.toLocaleString("en-IN", { maximumFractionDigits: 2 })} disputed`
-      : "";
-    mathEl.textContent = `${c.formula || recQty} received · ${c.missing_qty ?? 0} short · ${c.damaged_qty ?? 0} damaged${disputedSuffix}`;
+    if (recQty > 0) {
+      const disputedVal = Number(c.discrepancy_cost ?? c.disputed_value ?? 0);
+      const disputedSuffix = disputedVal > 0
+        ? ` · ₹${disputedVal.toLocaleString("en-IN", { maximumFractionDigits: 2 })} disputed`
+        : "";
+      mathEl.textContent = `${c.formula || recQty} received · ${c.missing_qty ?? 0} short · ${c.damaged_qty ?? 0} damaged${disputedSuffix}`;
+    } else {
+      mathEl.textContent = `${data.action || "INTENT"} · ${data.reply_text || "Understood"}`;
+    }
   }
   if (latEl && data.timing_ms) {
     latEl.textContent = `⚡ ${Math.round(Number(data.timing_ms.total_ms ?? data.timing_ms.nlu_ms ?? 0))}ms`;
   }
-  if (statusEl) statusEl.textContent = "Soundcheck complete!";
+  if (statusEl) statusEl.textContent = "Calibration verified";
   card.classList.remove("hidden");
   playEarcon("blip");
   const ttsLang = /[\u0B80-\u0BFF]/.test(String(data.reply_text || "")) ? "ta-IN" : "en-IN";
@@ -3756,23 +4042,39 @@ class _ContinuousVoiceEngine {
       : "is-paused";
 
     [onbBtn, onbRing, copOrb, copRing].forEach((el) => el?.classList.add(cls));
-    if (onbRing && this.state !== "CAPTURING") onbRing.style.transform = "";
-    if (copRing && this.state !== "CAPTURING") copRing.style.transform = "";
-    if (copOrb && this.state !== "CAPTURING") copOrb.style.transform = "";
-
-    window.SDTCMotion?.setOrbState(onbBtn, onbRing, this.state);
-    window.SDTCMotion?.setOrbState(copOrb, copRing, this.state);
+    if (onbRing) onbRing.style.transform = "";
+    if (copRing) copRing.style.transform = "";
+    if (copOrb) copOrb.style.transform = "";
 
     const msgMap = {
-      ARMED: "Listening hands-free — just speak...",
-      CAPTURING: "Hearing you... (pauses automatically when done)",
-      PROCESSING: "Understanding & checking math...",
+      ARMED: "Listening — speak naturally",
+      CAPTURING: "Hearing you...",
+      PROCESSING: "Processing...",
       SPEAKING: "Speaking reply...",
-      PAUSED: "Hands-free paused — tap orb or shake to resume",
+      PAUSED: "Mic paused — tap mic to resume",
     };
     const msg = msgMap[this.state] || msgMap.PAUSED;
     if (onbStatus && this.state !== "PROCESSING") onbStatus.textContent = msg;
     if (copLabel) copLabel.textContent = msg;
+
+    const topVoiceState = document.getElementById("top-voice-state");
+    if (topVoiceState) {
+      topVoiceState.textContent =
+        this.state === "ARMED" || this.state === "CAPTURING" ? "Listening"
+        : this.state === "PROCESSING" ? "Processing"
+        : "Ready";
+      topVoiceState.setAttribute("data-state", this.state.toLowerCase());
+    }
+    const onbBtnSpan = onbBtn?.querySelector("span");
+    if (onbBtnSpan) {
+      onbBtnSpan.textContent = this.state === "PAUSED" ? "Mic Paused" : "Mic Active";
+    }
+    if (this.state === "PAUSED" || this.state === "PROCESSING") {
+      ["top-audio-meter-fill", "dock-audio-meter-fill", "onb-live-meter-fill"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.style.transform = "scaleX(0.08)";
+      });
+    }
 
     // Sync topbar Global Mic Pill with ContinuousVoiceEngine when on Home
     if (currentPageName === "home" && !globalCommandModeActive && !activeFormWorkflowId) {
@@ -3902,6 +4204,12 @@ class _ContinuousVoiceEngine {
     for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
     const frameRms = Math.sqrt(sumSq / input.length);
 
+    const meterPct = Math.min(1, Math.max(0.08, frameRms * 12.0)).toFixed(3);
+    ["top-audio-meter-fill", "dock-audio-meter-fill", "onb-live-meter-fill"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.style.transform = `scaleX(${meterPct})`;
+    });
+
     const onsetThresh = Math.max(0.012, this.noiseFloor * 2.6);
     const holdThresh = Math.max(0.009, this.noiseFloor * 1.9);
 
@@ -3929,12 +4237,6 @@ class _ContinuousVoiceEngine {
     // CAPTURING
     this.capturedChunks.push(frameCopy);
     this.capturedSamples += frameCopy.length;
-
-    const scale = (1 + Math.min(1, frameRms * 6.0) * 0.65).toFixed(3);
-    const onbRing = document.getElementById("onb-orb-ring");
-    const copOrb = document.getElementById("btn-copilot-orb");
-    if (onbRing) onbRing.style.transform = `scale(${scale})`;
-    if (copOrb) copOrb.style.transform = `scale(${scale})`;
 
     if (frameRms >= holdThresh) {
       this.speechDurationMs += frameMs;
@@ -4040,6 +4342,9 @@ async function submitCopilotAudio(wavBlob) {
     const res = await fetch("/api/copilot/audio", { method: "POST", body: fd });
     if (res.ok) {
       const data = await res.json();
+      if (data.transcript && _handleVoiceOsCommand(data.transcript)) {
+        return;
+      }
       if (data.transcript) _appendCopilotBubble("user", data.transcript);
       renderCopilotResponse(data);
     } else if (continuousVadEnabled) {
