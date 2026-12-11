@@ -183,3 +183,153 @@ def test_remind_endpoint_increments_count_and_generates_whatsapp():
     r2 = client.post(f"/api/grns/{grn_id}/remind")
     assert r2.status_code == 200
     assert r2.json()["reminder_count"] == 2
+
+
+def test_scan_return_label_ocr_and_graceful_fallback(monkeypatch):
+    from unittest.mock import patch
+    from backend.voice_orchestrator import COPILOT_SESSIONS
+
+    client = TestClient(app)
+    sid = f"h2-lbl-{uuid.uuid4().hex[:6]}"
+    COPILOT_SESSIONS[sid] = {"pending_draft": {}, "reconciled_preview": {}}
+
+    async def fake_label_ocr(image_bytes, mime_type="image/jpeg"):
+        return {"batch_code": "B-777", "expiry_date": "2026-12", "mrp": 150.0}
+
+    with patch("backend.main.extract_batch_label_from_image", side_effect=fake_label_ocr):
+        res = client.post(
+            "/api/returns/scan-label",
+            files={"file": ("label.jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF", "image/jpeg")},
+            data={"session_id": sid},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["batch_code"] == "B-777"
+    assert body["expiry_date"] == "2026-12"
+    assert body["mrp"] == 150.0
+    assert COPILOT_SESSIONS[sid]["pending_draft"]["batch_code"] == "B-777"
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    res_fb = client.post(
+        "/api/returns/scan-label",
+        files={"file": ("label.jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF", "image/jpeg")},
+    )
+    assert res_fb.status_code == 200
+    assert res_fb.json() == {"batch_code": None, "expiry_date": None, "mrp": None}
+
+
+def test_deterministic_net_payable_voice_query():
+    uid = uuid.uuid4().hex[:5]
+    sup_name = f"PayGuardSup-{uid}"
+    with SessionLocal() as db:
+        sup = Supplier(id=str(uuid.uuid4()), name=sup_name)
+        db.add(sup)
+        db.flush()
+        grn = GoodsReceivedNote(
+            id=str(uuid.uuid4()),
+            grn_number=f"GRN-PAY-{uid}",
+            supplier_id=sup.id,
+            dispute_status="OPEN",
+            supplier_ack_status="PENDING",
+            claim_type="EXPIRED_RETURN",
+            total_accepted_value=0.0,
+            total_discrepancy_value=3200.0,
+        )
+        db.add(grn)
+        db.commit()
+
+    client = TestClient(app)
+    res = client.post(
+        "/api/copilot/turn",
+        json={
+            "session_id": f"pay-{uid}",
+            "transcript": f"{sup_name}-ku 50000 pay pannanum",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["action"] == "QUERY_NET_PAYABLE"
+    card = data["card_data"]
+    assert card["gross_amount"] == 50000.0
+    assert card["total_disputed_value"] == 3200.0
+    assert card["net_payable"] == 46800.0
+    assert "46,800" in data["reply_text"]
+
+
+def test_settle_credit_note_zeroes_pending_summary():
+    uid = uuid.uuid4().hex[:5]
+    sup_name = f"SettleSup-{uid}"
+    with SessionLocal() as db:
+        sup = Supplier(id=str(uuid.uuid4()), name=sup_name)
+        db.add(sup)
+        db.flush()
+        grn = GoodsReceivedNote(
+            id=str(uuid.uuid4()),
+            grn_number=f"GRN-SET-{uid}",
+            supplier_id=sup.id,
+            dispute_status="OPEN",
+            supplier_ack_status="PENDING",
+            claim_type="DAMAGED_RETURN",
+            total_accepted_value=0.0,
+            total_discrepancy_value=950.0,
+        )
+        db.add(grn)
+        db.commit()
+        grn_id = grn.id
+
+    client = TestClient(app)
+    before = client.get(f"/api/credit-notes/summary?supplier={sup_name}").json()
+    assert before["pending_count"] == 1
+    assert before["total_pending_inr"] == 950.0
+
+    settle_res = client.post(
+        f"/api/grns/{grn_id}/settle",
+        json={"credit_note_ref": "CN-2026-88"},
+    )
+    assert settle_res.status_code == 200
+    sj = settle_res.json()
+    assert sj["dispute_status"] == "SETTLED"
+    assert sj["credit_note_ref"] == "CN-2026-88"
+
+    after = client.get(f"/api/credit-notes/summary?supplier={sup_name}").json()
+    assert after["pending_count"] == 0
+    assert after["total_pending_inr"] == 0.0
+
+
+def test_tally_xml_emits_debit_note_for_expired_and_damaged_returns():
+    uid = uuid.uuid4().hex[:5]
+    with SessionLocal() as db:
+        sup = Supplier(id=str(uuid.uuid4()), name=f"TallySup-{uid}")
+        db.add(sup)
+        db.flush()
+        grn_exp = GoodsReceivedNote(
+            id=str(uuid.uuid4()),
+            grn_number=f"GRN-TEXP-{uid}",
+            supplier_id=sup.id,
+            claim_type="EXPIRED_RETURN",
+            dispute_status="OPEN",
+            total_accepted_value=0.0,
+            total_discrepancy_value=500.0,
+        )
+        grn_clean = GoodsReceivedNote(
+            id=str(uuid.uuid4()),
+            grn_number=f"GRN-TCLN-{uid}",
+            supplier_id=sup.id,
+            claim_type="SHORTAGE",
+            dispute_status="NONE",
+            total_accepted_value=1000.0,
+            total_discrepancy_value=0.0,
+        )
+        db.add_all([grn_exp, grn_clean])
+        db.commit()
+        exp_id = grn_exp.id
+        cln_id = grn_clean.id
+
+    client = TestClient(app)
+    xml_exp = client.get(f"/api/grns/{exp_id}/export?format=tally_xml")
+    assert xml_exp.status_code == 200
+    assert 'VCHTYPE="Debit Note"' in xml_exp.text
+
+    xml_cln = client.get(f"/api/grns/{cln_id}/export?format=tally_xml")
+    assert xml_cln.status_code == 200
+    assert 'VCHTYPE="Receipt Note"' in xml_cln.text

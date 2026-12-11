@@ -26,6 +26,7 @@ from backend.llm_extractor import (
 )
 from backend.reconciliation import compute_received_quantity, reconcile_line_item, round_currency
 from backend.voice_parser import (
+    extract_payment_check_query,
     extract_return_claim_metadata,
     extract_spoken_quantities,
     fast_path_voice_intent,
@@ -215,6 +216,17 @@ def _deterministic_fallback_plan(transcript: str, sess: Dict[str, Any], known_su
             matched_sup = s["name"]
             break
 
+    pay_q = extract_payment_check_query(transcript)
+    if pay_q:
+        return {
+            "action": "QUERY_NET_PAYABLE",
+            "user_language": "ta_en",
+            "supplier_name": matched_sup,
+            "gross_amount": pay_q["gross_amount"],
+            "item": {},
+            "reply_text": "",
+        }
+
     if any(k in low for k in ("credit note", "credit notes")):
         return {"action": "QUERY_CREDIT_NOTES", "user_language": "ta_en", "supplier_name": matched_sup, "item": {}, "reply_text": ""}
 
@@ -331,6 +343,8 @@ def compute_credit_notes_summary(db: Session, supplier_query: Optional[str] = No
     for g in grns:
         dispute_st = (g.dispute_status or "OPEN").upper()
         ack_st = (g.supplier_ack_status or "PENDING").upper()
+        if dispute_st == "SETTLED" or getattr(g, "settled_at", None) is not None:
+            continue
         if dispute_st != "OPEN" and ack_st not in ("PENDING", "CONTESTED"):
             continue
         sup_name = g.supplier.name if g.supplier else "N/A"
@@ -629,7 +643,7 @@ async def process_copilot_turn(
     t_nlu0 = time.perf_counter()
     plan = None
     path = "groq_orchestrator"
-    if "credit note" in clean_text.lower():
+    if "credit note" in clean_text.lower() or extract_payment_check_query(clean_text):
         plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
         path = "fast_deterministic"
     draft_item_ready = bool((sess.get("pending_draft") or {}).get("item_name"))
@@ -758,6 +772,38 @@ async def process_copilot_turn(
             "reply_text": reply,
             "ui_command": "show_supplier_card",
             "card_data": _get_supplier_summary_data(db, supp),
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
+    if action == "QUERY_NET_PAYABLE":
+        supp_query = plan.get("supplier_name") or sess.get("active_supplier_name") or None
+        gross_amount = round_currency(float(plan.get("gross_amount") or 0.0))
+        cn_summary = compute_credit_notes_summary(db, supplier_query=supp_query)
+        pending_inr = round_currency(float(cn_summary.get("total_pending_inr") or 0.0))
+        net_payable = round_currency(max(0.0, gross_amount - pending_inr))
+        supp_label = supp_query or "All Suppliers"
+        reply = (
+            f"{supp_label}: Bill ₹{gross_amount:,.0f}, "
+            f"{cn_summary['pending_count']} pending credit note ₹{pending_inr:,.0f}. "
+            f"Net Payable: ₹{net_payable:,.0f}."
+        )
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "action": "QUERY_NET_PAYABLE",
+            "reply_text": reply,
+            "ui_command": "show_supplier_card",
+            "card_data": {
+                "supplier_name": supp_label,
+                "gross_amount": gross_amount,
+                "pending_count": cn_summary["pending_count"],
+                "open_claims_count": cn_summary["pending_count"],
+                "total_disputed_value": pending_inr,
+                "net_payable": net_payable,
+            },
             "auto_rearm_mic": True,
             "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
         }

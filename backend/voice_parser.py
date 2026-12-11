@@ -641,3 +641,35 @@ def extract_return_claim_metadata(transcript: str) -> Dict[str, Any]:
         "batch_code": batch_code,
         "expiry_date": expiry_date,
     }
+
+
+_PAY_CHECK_KW_RE = re.compile(
+    r"\b(pay|deduct|settle|transfer|payment|bill-la|pannanum|kodukkanum|anuppanum)\b",
+    re.IGNORECASE,
+)
+_PAY_AMOUNT_RE = re.compile(
+    r"(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?\b",
+    re.IGNORECASE,
+)
+
+
+def extract_payment_check_query(transcript: str) -> Optional[Dict[str, Any]]:
+    """Detect payment-check queries like 'Pay Kumar Electricals 50000' or '50000 bill-la evlo deduct pannanum'."""
+    raw = (transcript or "").strip()
+    if not raw or not _PAY_CHECK_KW_RE.search(raw):
+        return None
+    # Avoid matching 'credit note' summary queries unless an explicit amount is given
+    amounts: List[float] = []
+    for m in _PAY_AMOUNT_RE.finditer(raw):
+        num_str = m.group(1).replace(",", "")
+        try:
+            val = float(num_str)
+        except ValueError:
+            continue
+        if m.group(2):
+            val *= 1000.0
+        if val >= 10.0:
+            amounts.append(val)
+    if not amounts:
+        return None
+    return {"gross_amount": max(amounts)}
