@@ -333,6 +333,7 @@ async def extract_invoice_from_image(
 
 
 _FAST_INTENT_SYSTEM_PROMPT = """You extract warehouse delivery receiving intents and entity slots from English, Tamil, or Tanglish speech.
+Use "intent": "OUT_OF_SCOPE" for non-delivery chatter (weather, jokes, general questions).
 NEVER calculate totals, shortages, or rupee amounts. Return ONLY a strict JSON object with keys:
 {
   "intent": "COMPOUND_RECEIVE | RETURN_CLAIM | QUERY_NET_PAYABLE | QUERY_CREDIT_NOTES | QUERY_SUPPLIER_RISK | CONFIRM | CANCEL | OUT_OF_SCOPE",

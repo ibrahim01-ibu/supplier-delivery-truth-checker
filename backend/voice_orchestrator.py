@@ -167,6 +167,8 @@ def inject_scanned_invoice_into_copilot(session_id: str, db: Session, scanned: D
     unit_price = float(first.get("unit_price") or 0.0)
     unit_label = first.get("unit") or "piece"
 
+    sess["reconciled_preview"] = None
+    sess["draft_generation"] = sess.get("draft_generation", 0) + 1
     sess["pending_draft"] = {
         "supplier_name": supp.name if supp else supp_name,
         "invoice_number": inv_num,
@@ -360,6 +362,7 @@ def _deterministic_fallback_plan(transcript: str, sess: Dict[str, Any], known_su
     l_m = re.search(r"(\d+)\s*(?:loose|லூஸ்)", norm_low)
     b_m = re.search(r"(\d+)\s*(?:[a-z\s]{1,25})?\bbill\b", norm_low)
     d_m = re.search(r"(\d+)\s*(?:are\s+)?(?:damaged|damage|broken|cracked|spoiled|டேமேஜ்|சேதம்)", norm_low)
+    p_m = re.search(r"(?:price|rate|rs\.?|₹)\s*(?:is|to|as|=)?\s*(\d+(?:\.\d+)?)", norm_low)
 
     c_cnt = int(c_m.group(1)) if c_m else None
     u_per = int(u_m.group(1)) if u_m else None
@@ -373,7 +376,7 @@ def _deterministic_fallback_plan(transcript: str, sess: Dict[str, Any], known_su
         "item": {
             "name": None,
             "billed_qty": float(b_m.group(1)) if b_m else None,
-            "unit_price": None,
+            "unit_price": float(p_m.group(1)) if p_m else None,
             "container_count": c_cnt,
             "units_per_container": u_per,
             "loose_units": int(l_m.group(1)) if l_m else 0,
@@ -591,6 +594,27 @@ def _persist_active_preview(db: Session, sess: Dict[str, Any]) -> Dict[str, Any]
     }
 
 
+def _draft_recovery_reply(sess: Dict[str, Any], is_en: bool) -> str:
+    """Return a guided recovery prompt: only offer 'confirm' when a saveable reconciled_preview exists."""
+    if sess.get("reconciled_preview"):
+        return (
+            "I only handle delivery checks and credit notes. Say 'confirm' to save the current draft, or tell me what to change."
+            if is_en
+            else "Naan delivery check matrum credit note mattum dhaan handle pannuven. Current draft save panna 'confirm' sollunga, illa maathanumna sollunga."
+        )
+    if sess.get("pending_draft"):
+        return (
+            "I only handle delivery checks and credit notes. Please tell me the received quantity for this delivery."
+            if is_en
+            else "Naan delivery check matrum credit note mattum dhaan handle pannuven. Intha delivery-oda received quantity sollunga."
+        )
+    return (
+        "I handle delivery counts, returns, and supplier credit notes. Try saying '8 boxes, 12 each, 2 damaged'."
+        if is_en
+        else "Naan delivery count, return, credit note check pannuven. '8 petti, 12 piece, 2 damage' nu sollunga."
+    )
+
+
 async def process_copilot_turn(
     db: Session,
     session_id: str,
@@ -725,13 +749,55 @@ async def process_copilot_turn(
     if fp:
         fp_intent = fp["intent"]
         nlu_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        if fp_intent == "confirm" and sess.get("reconciled_preview"):
-            prev = sess["reconciled_preview"]
-            if float(prev.get("damaged_qty") or 0) > float(prev.get("received_qty") or 0):
+        if fp_intent == "confirm":
+            if sess.get("reconciled_preview"):
+                prev = sess["reconciled_preview"]
+                if float(prev.get("damaged_qty") or 0) > float(prev.get("received_qty") or 0):
+                    reply = (
+                        f"Damaged count ({int(prev['damaged_qty'])}) is higher than received count ({int(prev['received_qty'])}). Please correct the numbers."
+                        if is_en
+                        else f"Damaged count ({int(prev['damaged_qty'])}) received count ({int(prev['received_qty'])})-ai vida adhigam. Sariyaana count sollunga."
+                    )
+                    _append_history(sess, "assistant", reply)
+                    total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+                    return {
+                        "session_id": session_id,
+                        "transcript": clean_text,
+                        "lang_mode": lang_mode,
+                        "action": "ASK_CLARIFICATION",
+                        "reply_text": reply,
+                        "ui_command": "none",
+                        "card_data": {"anomaly": "damaged_exceeds_received"},
+                        "auto_rearm_mic": True,
+                        "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
+                    }
+                saved = _persist_active_preview(db, sess)
+                if saved.get("saved"):
+                    reply = (
+                        "Saved. Should I take an evidence photo or share on WhatsApp?"
+                        if is_en
+                        else "Saved! Damaged goods photo edukkava, illa WhatsApp anuppava?"
+                    )
+                else:
+                    reply = "Nothing pending to confirm." if is_en else "Confirm panna ethuvum pending illa."
+                _append_history(sess, "assistant", reply)
+                total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+                return {
+                    "session_id": session_id,
+                    "transcript": clean_text,
+                    "lang_mode": lang_mode,
+                    "action": "CONFIRM_ACTIVE",
+                    "reply_text": reply,
+                    "ui_command": "show_evidence_share_card" if saved.get("saved") else "none",
+                    "card_data": saved,
+                    "auto_rearm_mic": True,
+                    "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
+                }
+            if sess.get("pending_draft"):
                 reply = (
-                    f"Damaged count ({int(prev['damaged_qty'])}) is higher than received count ({int(prev['received_qty'])}). Please correct the numbers."
+                    "Please tell me the received quantity for this delivery before confirming."
                     if is_en
-                    else f"Damaged count ({int(prev['damaged_qty'])}) received count ({int(prev['received_qty'])})-ai vida adhigam. Sariyaana count sollunga."
+                    else "Confirm panradhukku munnadi intha delivery-oda received quantity sollunga."
                 )
                 _append_history(sess, "assistant", reply)
                 total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
@@ -742,35 +808,14 @@ async def process_copilot_turn(
                     "action": "ASK_CLARIFICATION",
                     "reply_text": reply,
                     "ui_command": "none",
-                    "card_data": {"anomaly": "damaged_exceeds_received"},
+                    "card_data": {"pending_draft": sess["pending_draft"], "missing_fields": ["received_qty"]},
                     "auto_rearm_mic": True,
                     "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
                 }
-            saved = _persist_active_preview(db, sess)
-            if saved.get("saved"):
-                reply = (
-                    "Saved. Should I take an evidence photo or share on WhatsApp?"
-                    if is_en
-                    else "Saved! Damaged goods photo edukkava, illa WhatsApp anuppava?"
-                )
-            else:
-                reply = "Nothing pending to confirm." if is_en else "Confirm panna ethuvum pending illa."
-            _append_history(sess, "assistant", reply)
-            total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
-            return {
-                "session_id": session_id,
-                "transcript": clean_text,
-                "lang_mode": lang_mode,
-                "action": "CONFIRM_ACTIVE",
-                "reply_text": reply,
-                "ui_command": "show_evidence_share_card" if saved.get("saved") else "none",
-                "card_data": saved,
-                "auto_rearm_mic": True,
-                "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
-            }
         if fp_intent == "cancel":
             sess["pending_draft"] = {}
             sess["reconciled_preview"] = None
+            sess["draft_generation"] = sess.get("draft_generation", 0) + 1
             reply = "Cancelled. Ready for your next delivery." if is_en else "Cancelled. Sollunga, next delivery enna?"
             _append_history(sess, "assistant", reply)
             total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
@@ -860,11 +905,7 @@ async def process_copilot_turn(
             if llm_slots:
                 intent_up = llm_slots.get("intent") or "OUT_OF_SCOPE"
                 if intent_up == "OUT_OF_SCOPE" or llm_slots.get("needs_clarification"):
-                    reply = (
-                        "I handle delivery counts, returns, and supplier credit notes. Try saying '8 boxes, 12 each, 2 damaged'."
-                        if is_en
-                        else "Naan delivery count, return, credit note check pannuven. '8 petti, 12 piece, 2 damage' nu sollunga."
-                    )
+                    reply = _draft_recovery_reply(sess, is_en)
                     _append_history(sess, "assistant", reply)
                     total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
                     return {
@@ -1125,10 +1166,50 @@ async def process_copilot_turn(
             "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
         }
 
-    # COMPOUND_RECEIVE / ASK_CLARIFICATION: Merge into pending_draft
+    # COMPOUND_RECEIVE / ASK_CLARIFICATION: Guard against out-of-scope chatter hijacking active draft
     draft = sess.get("pending_draft") or {}
     draft_item = dict(draft.get("item") or {})
     new_item = plan.get("item") if isinstance(plan.get("item"), dict) else {}
+
+    has_turn_qty = any(
+        (_safe_float(new_item.get(k)) or 0.0) > 0.0
+        for k in ("container_count", "units_per_container", "direct_received_qty", "damaged_units", "loose_units", "billed_qty", "unit_price")
+    )
+    new_unit = str(new_item.get("unit_label") or "").strip().lower()
+    old_unit = str(draft_item.get("unit_label") or "piece").strip().lower()
+    has_explicit_unit = bool(
+        new_unit
+        and new_unit != old_unit
+        and (new_unit != "piece" or re.search(r"\b(?:piece|pieces|pcs|unit)\b", clean_text, re.IGNORECASE))
+    )
+    known_sup_names = {s["name"].lower() for s in known_suppliers}
+    matched_known_sup = bool(plan.get("supplier_name") and str(plan.get("supplier_name")).strip().lower() in known_sup_names)
+    has_turn_signal = bool(
+        has_turn_qty
+        or has_explicit_unit
+        or (matched_known_sup and not draft)
+        or (matched_known_sup and plan.get("supplier_name") != draft.get("supplier_name"))
+        or plan.get("invoice_number")
+        or new_item.get("name")
+        or claim_meta.get("claim_type") in ("EXPIRED_RETURN", "DAMAGED_RETURN")
+        or claim_meta.get("batch_code")
+        or claim_meta.get("expiry_date")
+    )
+    if (action == "OUT_OF_SCOPE" or not has_turn_signal) and (draft or sess.get("reconciled_preview")):
+        reply = _draft_recovery_reply(sess, is_en)
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "lang_mode": lang_mode,
+            "action": "ASK_CLARIFICATION",
+            "reply_text": reply,
+            "ui_command": "none",
+            "card_data": {"out_of_scope": True, "draft_preserved": True},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
 
     supp_name = plan.get("supplier_name") or draft.get("supplier_name") or sess.get("active_supplier_name")
     inv_num = plan.get("invoice_number") or draft.get("invoice_number") or sess.get("active_invoice_number")
