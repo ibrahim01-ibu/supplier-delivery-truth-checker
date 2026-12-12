@@ -641,3 +641,80 @@ def extract_return_claim_metadata(transcript: str) -> Dict[str, Any]:
         "batch_code": batch_code,
         "expiry_date": expiry_date,
     }
+
+
+_TAMIL_UNICODE_RE = re.compile(r"[\u0B80-\u0BFF]")
+_SWITCH_EN_RE = re.compile(
+    r"\b(speak in english|english please|english-la pesu|talk in english|switch to english)\b",
+    re.IGNORECASE,
+)
+_SWITCH_TA_RE = re.compile(
+    r"\b(speak in tamil|tamil-la pesu|tamil please|switch to tamil|tanglish)\b",
+    re.IGNORECASE,
+)
+_TANGLISH_MARKERS = frozenset({
+    "petti", "petty", "peti", "vandhirukku", "vanthirukku", "vanthuruku", "vandhuruku",
+    "kaatu", "pannanum", "pannava", "kitta", "evlo", "sari", "illa", "illai",
+    "pothum", "podhum", "udanjirukku", "odanjirukku", "venum", "vendam",
+    "edukkava", "anuppava", "sollunga", "irukku", "pannu", "paakanum", "eduthu",
+    "oru", "rendu", "etttu", "ettu", "anj", "anju", "pathu", "bill-la",
+})
+_SHORT_INHERIT_RE = re.compile(
+    r"^(?:[\d.,₹\s]+|yes|yeah|yep|no|ok|okay|confirm|cancel|skip|done|next|thanks|thank you)$",
+    re.IGNORECASE,
+)
+
+
+def detect_turn_language(transcript: str, previous_lang: str = "en") -> str:
+    """Detect strict turn language: 'en', 'ta', or 'tanglish', inheriting on short/numeric turns."""
+    prev = previous_lang if previous_lang in ("en", "ta", "tanglish") else "en"
+    raw = (transcript or "").strip()
+    if not raw:
+        return prev
+    if _SWITCH_EN_RE.search(raw):
+        return "en"
+    if _SWITCH_TA_RE.search(raw):
+        return "ta" if _TAMIL_UNICODE_RE.search(raw) else "tanglish"
+    if _TAMIL_UNICODE_RE.search(raw):
+        return "ta"
+    low = raw.lower()
+    tokens = set(re.split(r"[^a-z0-9\-]+", low))
+    if tokens & _TANGLISH_MARKERS or "-la" in low or "-ku" in low:
+        return "tanglish"
+    if _SHORT_INHERIT_RE.match(raw):
+        return prev
+    return "en"
+
+
+_CORRECTION_PREFIX_RE = re.compile(
+    r"\b(wait no|no|actually|sorry|change|make that|make it|update|correct|illa|illai|matthu|maathu)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_mid_turn_correction(transcript: str) -> Optional[Dict[str, Any]]:
+    """Extract single-field mid-turn draft corrections like 'make that 3 damaged' or 'change boxes to 7'."""
+    raw = (transcript or "").strip()
+    if not raw or not _CORRECTION_PREFIX_RE.search(raw):
+        return None
+    low = raw.lower()
+
+    dmg_m = re.search(r"(\d+)\s*(?:damaged|damage|broken|cracked|spoiled|டேமேஜ்)", low)
+    if dmg_m:
+        return {"field": "damaged_units", "value": int(dmg_m.group(1))}
+
+    box_m = re.search(r"(?:boxes?|petti|petty|cartons?|crates?)\s*(?:to|as|=)?\s*(\d+)|(\d+)\s*(?:boxes?|petti|petty|cartons?|crates?)", low)
+    if box_m:
+        val = int(box_m.group(1) or box_m.group(2))
+        return {"field": "container_count", "value": val}
+
+    per_m = re.search(r"(?:pieces?|pcs?|units?)\s*(?:per\s*(?:box|petti)|each)?\s*(?:to|as|=)?\s*(\d+)|(\d+)\s*(?:pieces?|pcs?)\s*(?:each|per)", low)
+    if per_m:
+        val = int(per_m.group(1) or per_m.group(2))
+        return {"field": "units_per_container", "value": val}
+
+    rec_m = re.search(r"(?:received|total|count|qty)\s*(?:to|as|=)?\s*(\d+)", low)
+    if rec_m:
+        return {"field": "direct_received_qty", "value": float(rec_m.group(1))}
+
+    return None

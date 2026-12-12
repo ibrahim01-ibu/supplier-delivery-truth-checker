@@ -3983,7 +3983,8 @@ function renderCopilotResponse(data) {
     document.getElementById("btn-whatsapp-text-fallback")?.click();
   }
 
-  speakCopilotReply(data.reply_text, Boolean(data.auto_rearm_mic));
+  const ttsLang = data.lang_mode || (_onbSelectedLang || currentLanguage || "en");
+  speakCopilotReply(data.reply_text, ttsLang);
 }
 
 function _newTurnId() {

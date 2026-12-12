@@ -13,6 +13,7 @@ _VOICE_MAP = {
     "ta": "ta-IN-PallaviNeural",
     "ta-in": "ta-IN-PallaviNeural",
     "ta_en": "ta-IN-PallaviNeural",
+    "tanglish": "ta-IN-PallaviNeural",
     "hi": "hi-IN-SwaraNeural",
     "hi-in": "hi-IN-SwaraNeural",
     "en": "en-IN-NeerjaNeural",

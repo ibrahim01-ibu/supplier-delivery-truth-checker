@@ -23,6 +23,7 @@ import httpx
 logger = logging.getLogger("sdtc.llm_extractor")
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+FAST_NLU_MODEL = os.getenv("GROQ_FAST_NLU_MODEL", "llama-3.1-8b-instant")
 NLU_MODEL = os.getenv("GROQ_NLU_MODEL", "qwen/qwen3.8-27b")
 VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
 
@@ -328,4 +329,85 @@ async def extract_invoice_from_image(
         return None
     except Exception as exc:
         logger.warning("Groq Vision OCR error: %s", type(exc).__name__)
+        return None
+
+
+_FAST_INTENT_SYSTEM_PROMPT = """You extract warehouse delivery receiving intents and entity slots from English, Tamil, or Tanglish speech.
+NEVER calculate totals, shortages, or rupee amounts. Return ONLY a strict JSON object with keys:
+{
+  "intent": "COMPOUND_RECEIVE | RETURN_CLAIM | QUERY_NET_PAYABLE | QUERY_CREDIT_NOTES | QUERY_SUPPLIER_RISK | CONFIRM | CANCEL | OUT_OF_SCOPE",
+  "supplier_name": string | null,
+  "received_qty": number | null,
+  "damaged_qty": number | null,
+  "return_qty": number | null,
+  "claim_type": "SHORTAGE | EXPIRED_RETURN | DAMAGED_RETURN | null",
+  "batch_code": string | null,
+  "gross_amount": number | null,
+  "is_correction": boolean,
+  "needs_clarification": boolean
+}"""
+
+
+async def extract_voice_intent_with_llm(
+    transcript: str,
+    context: Optional[Dict[str, Any]] = None,
+    timeout_seconds: float = 1.5,
+) -> Optional[Dict[str, Any]]:
+    """Tier 2 fast-LLM structured NLU fallback (strict JSON, temperature=0, 1.5s timeout)."""
+    api_key = get_groq_api_key()
+    clean = (transcript or "").strip()
+    if not api_key or not clean:
+        return None
+
+    ctx = context or {}
+    payload = {
+        "model": FAST_NLU_MODEL,
+        "temperature": 0.0,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": _FAST_INTENT_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": json.dumps({
+                    "transcript": clean,
+                    "known_suppliers": ctx.get("known_suppliers", [])[:15],
+                    "has_active_draft": bool(ctx.get("has_active_draft")),
+                }, ensure_ascii=False),
+            },
+        ],
+    }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = await _post_groq_chat(headers, payload, timeout_seconds)
+        if resp.status_code == 400 and "response_format" in resp.text:
+            payload.pop("response_format", None)
+            resp = await _post_groq_chat(headers, payload, timeout_seconds)
+        if resp.status_code != 200:
+            logger.warning("Tier 2 Fast NLU HTTP %s", resp.status_code)
+            return None
+        data = resp.json()
+        raw_content = data["choices"][0]["message"]["content"]
+        parsed = _parse_llm_json(raw_content)
+        if not isinstance(parsed, dict) or not parsed.get("intent"):
+            return None
+        return {
+            "intent": str(parsed.get("intent") or "").strip().upper(),
+            "supplier_name": parsed.get("supplier_name") or None,
+            "received_qty": _safe_float(parsed.get("received_qty"), None),
+            "damaged_qty": _safe_float(parsed.get("damaged_qty"), None),
+            "return_qty": _safe_float(parsed.get("return_qty"), None),
+            "claim_type": parsed.get("claim_type") or None,
+            "batch_code": parsed.get("batch_code") or None,
+            "gross_amount": _safe_float(parsed.get("gross_amount"), None),
+            "is_correction": bool(parsed.get("is_correction")),
+            "needs_clarification": bool(parsed.get("needs_clarification")),
+        }
+    except httpx.TimeoutException:
+        logger.warning("Tier 2 Fast NLU timed out after %.1fs", timeout_seconds)
+        return None
+    except Exception as exc:
+        logger.warning("Tier 2 Fast NLU error: %s", type(exc).__name__)
         return None
