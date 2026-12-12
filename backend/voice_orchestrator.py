@@ -21,11 +21,14 @@ from backend.llm_extractor import (
     NLU_MODEL,
     _parse_llm_json,
     _post_groq_chat,
+    extract_voice_intent_with_llm,
     get_groq_api_key,
     is_groq_configured,
 )
 from backend.reconciliation import compute_received_quantity, reconcile_line_item, round_currency
 from backend.voice_parser import (
+    detect_turn_language,
+    extract_mid_turn_correction,
     extract_payment_check_query,
     extract_return_claim_metadata,
     extract_spoken_quantities,
@@ -78,6 +81,8 @@ def get_or_create_copilot_session(session_id: str) -> Dict[str, Any]:
             "active_grn_id": None,
             "pending_draft": {},
             "reconciled_preview": None,
+            "lang_mode": "en",
+            "anomaly_confirmed_qty": None,
             "draft_generation": 0,
         }
     return COPILOT_SESSIONS[session_id]
@@ -209,11 +214,38 @@ def _safe_int(val: Any, default: Optional[int] = None) -> Optional[int]:
         return default
 
 
+def _phonetic_normalize(text: str) -> str:
+    """Normalize Indian English / Tamil phonetic spelling variations for supplier matching."""
+    s = re.sub(r"[^a-z0-9]", "", (text or "").lower())
+    if not s:
+        return ""
+    s = s.replace("sh", "s").replace("ph", "f").replace("ee", "i").replace("oo", "u")
+    s = s.replace("aa", "a").replace("ii", "i").replace("uu", "u")
+    s = s.replace("g", "k").replace("d", "t").replace("b", "p").replace("w", "v")
+    return re.sub(r"(.)\1+", r"\1", s)
+
+
+def _levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if len(a) < len(b):
+        a, b = b, a
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a):
+        curr = [i + 1]
+        for j, cb in enumerate(b):
+            curr.append(min(prev[j + 1] + 1, curr[j] + 1, prev[j] + (0 if ca == cb else 1)))
+        prev = curr
+    return prev[-1]
+
+
 def _match_supplier_from_transcript(
     transcript: str,
     known_suppliers: List[Dict[str, str]],
 ) -> tuple[Optional[Dict[str, str]], List[Dict[str, str]]]:
-    """Check ALL exact full-name matches before partial token matches; flag ambiguous partials."""
+    """Exact full-name -> partial token -> Indian phonetic + bounded edit-distance supplier match."""
     low = (transcript or "").lower().strip()
     if not low:
         return None, []
@@ -235,6 +267,35 @@ def _match_supplier_from_transcript(
         return partials[0], []
     if len(partials) > 1:
         return None, partials
+
+    q_tokens = [_phonetic_normalize(t) for t in re.split(r"\W+", low) if len(t) >= 4]
+    if not q_tokens:
+        return None, []
+    best_dist = 3
+    best_matches: List[Dict[str, str]] = []
+    for s in known_suppliers:
+        s_tokens = [_phonetic_normalize(t) for t in re.split(r"\W+", (s.get("name") or "")) if len(t) >= 4]
+        min_d = 99
+        for qt in q_tokens:
+            for st in s_tokens:
+                if qt == st:
+                    min_d = 0
+                    break
+                d = _levenshtein(qt, st)
+                if d < min_d:
+                    min_d = d
+            if min_d == 0:
+                break
+        if min_d <= 2:
+            if min_d < best_dist:
+                best_dist = min_d
+                best_matches = [s]
+            elif min_d == best_dist:
+                best_matches.append(s)
+    if len(best_matches) == 1:
+        return best_matches[0], []
+    if len(best_matches) > 1:
+        return None, best_matches
     return None, []
 
 
@@ -274,12 +335,12 @@ def _deterministic_fallback_plan(transcript: str, sess: Dict[str, Any], known_su
         }
 
     if any(k in low for k in ("credit note", "credit notes")):
-        return {"action": "QUERY_CREDIT_NOTES", "user_language": "ta_en", "supplier_name": matched_sup, "item": {}, "reply_text": ""}
+        return {"action": "QUERY_CREDIT_NOTES", "user_language": "ta_en", "supplier_name": matched_sup, "ambiguous_suppliers": [s["name"] for s in ambiguous_sups], "item": {}, "reply_text": ""}
 
     if any(k in low for k in ("risk", "pending", "loss", "dispute", "claim", "evlo", "history", "scorecard")):
         if any(k in low for k in ("all", "open disputes", "list")) and not matched_sup:
             return {"action": "LIST_OPEN_DISPUTES", "user_language": "ta_en", "supplier_name": None, "item": {}, "reply_text": ""}
-        return {"action": "QUERY_SUPPLIER_RISK", "user_language": "ta_en", "supplier_name": matched_sup, "item": {}, "reply_text": ""}
+        return {"action": "QUERY_SUPPLIER_RISK", "user_language": "ta_en", "supplier_name": matched_sup, "ambiguous_suppliers": [s["name"] for s in ambiguous_sups], "item": {}, "reply_text": ""}
 
     if any(k in low for k in ("add supplier", "new supplier", "pudhu supplier")):
         phone_m = re.search(r"\b\d{10}\b", transcript)
@@ -295,10 +356,10 @@ def _deterministic_fallback_plan(transcript: str, sess: Dict[str, Any], known_su
     ext = extract_spoken_quantities(transcript)
     norm_low = (ext.get("normalized_text") or normalize_utterance(transcript) or transcript).lower()
     c_m = re.search(r"(\d+)\s*(?:petti|petty|peti|box|boxes|carton|cartons|crate|crates|பெட்டி|பெட்டிகள்)", norm_low)
-    u_m = re.search(r"(\d+)\s*(?:piece|pieces|pcs|pc|பீஸ்|எண்ணிக்கை)(?:\s*(?:each|per|ஈச்))?", norm_low)
+    u_m = re.search(r"(\d+)\s*(?:(?:piece|pieces|pcs|pc|பீஸ்|எண்ணிக்கை)(?:\s*(?:each|per|ஈச்))?|each\b|per\s*(?:box|petti|carton))", norm_low)
     l_m = re.search(r"(\d+)\s*(?:loose|லூஸ்)", norm_low)
     b_m = re.search(r"(\d+)\s*(?:[a-z\s]{1,25})?\bbill\b", norm_low)
-    d_m = re.search(r"(\d+)\s*(?:damaged|damage|டேமேஜ்|சேதம்)", norm_low)
+    d_m = re.search(r"(\d+)\s*(?:are\s+)?(?:damaged|damage|broken|cracked|spoiled|டேமேஜ்|சேதம்)", norm_low)
 
     c_cnt = int(c_m.group(1)) if c_m else None
     u_per = int(u_m.group(1)) if u_m else None
@@ -308,6 +369,7 @@ def _deterministic_fallback_plan(transcript: str, sess: Dict[str, Any], known_su
         "action": "COMPOUND_RECEIVE",
         "user_language": "ta_en",
         "supplier_name": matched_sup,
+        "ambiguous_suppliers": [s["name"] for s in ambiguous_sups],
         "item": {
             "name": None,
             "billed_qty": float(b_m.group(1)) if b_m else None,
@@ -552,6 +614,8 @@ async def process_copilot_turn(
             "active_grn_id": None,
             "pending_draft": {},
             "reconciled_preview": None,
+            "lang_mode": "en",
+            "anomaly_confirmed_qty": None,
             "draft_generation": 0,
         }
         t_nlu0 = time.perf_counter()
@@ -631,7 +695,30 @@ async def process_copilot_turn(
         }
 
     sess = get_or_create_copilot_session(session_id)
+    lang_mode = detect_turn_language(clean_text, previous_lang=sess.get("lang_mode") or "en")
+    sess["lang_mode"] = lang_mode
+    is_en = lang_mode == "en"
     _append_history(sess, "user", clean_text)
+
+    if re.search(r"^\s*(?:please\s+)?(?:speak in english|english please|english-la pesu|talk in english|switch to english|speak in tamil|tamil-la pesu|tamil please|switch to tamil)\s*[.!?]*\s*$", clean_text, re.IGNORECASE):
+        reply = (
+            "Switched to English. Tell me the delivery count or supplier name."
+            if is_en
+            else "Sari, Tamil-la pesalam. Delivery count illa supplier name sollunga."
+        )
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "lang_mode": lang_mode,
+            "action": "LANGUAGE_SWITCH",
+            "reply_text": reply,
+            "ui_command": "none",
+            "card_data": {"lang_mode": lang_mode},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": 0.5, "total_ms": total_ms, "path": "fast_deterministic"},
+        }
 
     # 1. Sub-5ms deterministic fast-path
     fp = fast_path_voice_intent(clean_text)
@@ -639,13 +726,41 @@ async def process_copilot_turn(
         fp_intent = fp["intent"]
         nlu_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if fp_intent == "confirm" and sess.get("reconciled_preview"):
+            prev = sess["reconciled_preview"]
+            if float(prev.get("damaged_qty") or 0) > float(prev.get("received_qty") or 0):
+                reply = (
+                    f"Damaged count ({int(prev['damaged_qty'])}) is higher than received count ({int(prev['received_qty'])}). Please correct the numbers."
+                    if is_en
+                    else f"Damaged count ({int(prev['damaged_qty'])}) received count ({int(prev['received_qty'])})-ai vida adhigam. Sariyaana count sollunga."
+                )
+                _append_history(sess, "assistant", reply)
+                total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+                return {
+                    "session_id": session_id,
+                    "transcript": clean_text,
+                    "lang_mode": lang_mode,
+                    "action": "ASK_CLARIFICATION",
+                    "reply_text": reply,
+                    "ui_command": "none",
+                    "card_data": {"anomaly": "damaged_exceeds_received"},
+                    "auto_rearm_mic": True,
+                    "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
+                }
             saved = _persist_active_preview(db, sess)
-            reply = "Saved! Damaged goods photo edukkava, illa WhatsApp anuppava?" if saved.get("saved") else "Nothing pending to confirm."
+            if saved.get("saved"):
+                reply = (
+                    "Saved. Should I take an evidence photo or share on WhatsApp?"
+                    if is_en
+                    else "Saved! Damaged goods photo edukkava, illa WhatsApp anuppava?"
+                )
+            else:
+                reply = "Nothing pending to confirm." if is_en else "Confirm panna ethuvum pending illa."
             _append_history(sess, "assistant", reply)
             total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
             return {
                 "session_id": session_id,
                 "transcript": clean_text,
+                "lang_mode": lang_mode,
                 "action": "CONFIRM_ACTIVE",
                 "reply_text": reply,
                 "ui_command": "show_evidence_share_card" if saved.get("saved") else "none",
@@ -656,12 +771,13 @@ async def process_copilot_turn(
         if fp_intent == "cancel":
             sess["pending_draft"] = {}
             sess["reconciled_preview"] = None
-            reply = "Cancelled. Ready for your next delivery."
+            reply = "Cancelled. Ready for your next delivery." if is_en else "Cancelled. Sollunga, next delivery enna?"
             _append_history(sess, "assistant", reply)
             total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
             return {
                 "session_id": session_id,
                 "transcript": clean_text,
+                "lang_mode": lang_mode,
                 "action": "CANCEL_RESET",
                 "reply_text": reply,
                 "ui_command": "none",
@@ -689,39 +805,107 @@ async def process_copilot_turn(
                 "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": "fast_deterministic"},
             }
 
-    # 2. Load known suppliers snapshot for context-aware entity resolution
-    known_suppliers = [{"id": s.id, "name": s.name} for s in db.query(Supplier).all()]
-    claim_meta = extract_return_claim_metadata(clean_text)
+    # 1b. Mid-turn correction fast-path when a draft already exists
+    corr = extract_mid_turn_correction(clean_text)
+    has_active_draft = bool((sess.get("pending_draft") or {}).get("item"))
+    if corr and has_active_draft:
+        draft_ref = dict(sess.get("pending_draft") or {})
+        item_ref = dict(draft_ref.get("item") or {})
+        item_ref[corr["field"]] = corr["value"]
+        draft_ref["item"] = item_ref
+        sess["pending_draft"] = draft_ref
+        plan = {
+            "action": "COMPOUND_RECEIVE",
+            "user_language": lang_mode,
+            "supplier_name": draft_ref.get("supplier_name"),
+            "invoice_number": draft_ref.get("invoice_number"),
+            "item": item_ref,
+            "missing_fields": [],
+            "reply_text": "",
+        }
+        path = "fast_deterministic"
+        known_suppliers = [{"id": s.id, "name": s.name} for s in db.query(Supplier).all()]
+        claim_meta = extract_return_claim_metadata(clean_text)
+        nlu_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    else:
+        known_suppliers = [{"id": s.id, "name": s.name} for s in db.query(Supplier).all()]
+        claim_meta = extract_return_claim_metadata(clean_text)
 
-    t_nlu0 = time.perf_counter()
-    plan = None
-    path = "groq_orchestrator"
-    if "credit note" in clean_text.lower() or extract_payment_check_query(clean_text):
-        plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
-        path = "fast_deterministic"
-    draft_item_ready = bool((sess.get("pending_draft") or {}).get("item_name"))
-    if not plan and draft_item_ready:
-        det_plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
-        det_item = det_plan.get("item") or {}
-        if (
-            det_plan.get("action") == "COMPOUND_RECEIVE"
-            and det_item.get("container_count")
-            and det_item.get("units_per_container")
-        ):
-            plan = det_plan
+        t_nlu0 = time.perf_counter()
+        plan = None
+        path = "groq_orchestrator"
+        if "credit note" in clean_text.lower() or extract_payment_check_query(clean_text):
+            plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
             path = "fast_deterministic"
-    if not plan and claim_meta["claim_type"] in ("EXPIRED_RETURN", "DAMAGED_RETURN"):
-        det_plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
-        det_item = det_plan.get("item") or {}
-        if det_item.get("direct_received_qty") or (det_item.get("container_count") and det_item.get("units_per_container")):
-            plan = det_plan
+        det_fb = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
+        det_item = det_fb.get("item") or {}
+        det_has_qty = bool(
+            det_item.get("direct_received_qty")
+            or det_item.get("container_count")
+            or det_item.get("units_per_container")
+            or det_item.get("damaged_units")
+        )
+        draft_item_ready = bool((sess.get("pending_draft") or {}).get("item_name"))
+        if not plan and draft_item_ready and det_item.get("container_count") and det_item.get("units_per_container"):
+            plan = det_fb
             path = "fast_deterministic"
-    if not plan and is_groq_configured():
-        plan = await _call_groq_orchestrator(clean_text, sess, known_suppliers, ui_context=ui_context)
-    if not plan:
-        plan = _deterministic_fallback_plan(clean_text, sess, known_suppliers)
-        path = "fast_deterministic"
-    nlu_ms = round((time.perf_counter() - t_nlu0) * 1000.0, 2)
+        if not plan and is_groq_configured():
+            plan = await _call_groq_orchestrator(clean_text, sess, known_suppliers, ui_context=ui_context)
+        if not plan and not det_has_qty and not det_fb.get("supplier_name") and is_groq_configured():
+            llm_slots = await extract_voice_intent_with_llm(
+                clean_text,
+                context={"known_suppliers": [s["name"] for s in known_suppliers], "has_active_draft": has_active_draft},
+                timeout_seconds=1.5,
+            )
+            if llm_slots:
+                intent_up = llm_slots.get("intent") or "OUT_OF_SCOPE"
+                if intent_up == "OUT_OF_SCOPE" or llm_slots.get("needs_clarification"):
+                    reply = (
+                        "I handle delivery counts, returns, and supplier credit notes. Try saying '8 boxes, 12 each, 2 damaged'."
+                        if is_en
+                        else "Naan delivery count, return, credit note check pannuven. '8 petti, 12 piece, 2 damage' nu sollunga."
+                    )
+                    _append_history(sess, "assistant", reply)
+                    total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+                    return {
+                        "session_id": session_id,
+                        "transcript": clean_text,
+                        "lang_mode": lang_mode,
+                        "action": "ASK_CLARIFICATION",
+                        "reply_text": reply,
+                        "ui_command": "none",
+                        "card_data": {"out_of_scope": intent_up == "OUT_OF_SCOPE"},
+                        "auto_rearm_mic": True,
+                        "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": round((time.perf_counter() - t_nlu0) * 1000.0, 2), "total_ms": total_ms, "path": "tier2_fast_nlu"},
+                    }
+                if intent_up == "CONFIRM" and sess.get("reconciled_preview"):
+                    plan = {"action": "CONFIRM_ACTIVE", "user_language": lang_mode, "item": {}}
+                elif intent_up == "CANCEL":
+                    plan = {"action": "CANCEL_RESET", "user_language": lang_mode, "item": {}}
+                elif intent_up == "QUERY_CREDIT_NOTES":
+                    plan = {"action": "QUERY_CREDIT_NOTES", "user_language": lang_mode, "supplier_name": llm_slots.get("supplier_name"), "item": {}}
+                elif intent_up == "QUERY_SUPPLIER_RISK":
+                    plan = {"action": "QUERY_SUPPLIER_RISK", "user_language": lang_mode, "supplier_name": llm_slots.get("supplier_name"), "item": {}}
+                else:
+                    qty_val = llm_slots.get("return_qty") if llm_slots.get("return_qty") is not None else llm_slots.get("received_qty")
+                    plan = {
+                        "action": "COMPOUND_RECEIVE",
+                        "user_language": lang_mode,
+                        "supplier_name": llm_slots.get("supplier_name"),
+                        "item": {
+                            "direct_received_qty": qty_val,
+                            "damaged_units": int(llm_slots.get("damaged_qty") or 0),
+                        },
+                    }
+                    if llm_slots.get("claim_type") in ("EXPIRED_RETURN", "DAMAGED_RETURN"):
+                        claim_meta["claim_type"] = llm_slots["claim_type"]
+                    if llm_slots.get("batch_code"):
+                        claim_meta["batch_code"] = llm_slots["batch_code"]
+                path = "tier2_fast_nlu"
+        if not plan:
+            plan = det_fb
+            path = "fast_deterministic"
+        nlu_ms = round((time.perf_counter() - t_nlu0) * 1000.0, 2)
 
     action = (plan.get("action") or "COMPOUND_RECEIVE").strip().upper()
     user_lang = plan.get("user_language") or "ta_en"
@@ -846,17 +1030,18 @@ async def process_copilot_turn(
         )
         pending_inr = round_currency(float(cn_summary.get("total_pending_inr") or 0.0))
         net_payable = round_currency(max(0.0, gross_amount - pending_inr))
-        supp_label = supp_query or "All Suppliers"
+        supp_label = supp_query or ("All Suppliers" if is_en else "Ella Suppliers")
         reply = (
-            f"{supp_label}: Bill ₹{gross_amount:,.0f}, "
-            f"{cn_summary['pending_count']} pending credit note ₹{pending_inr:,.0f}. "
-            f"Net Payable: ₹{net_payable:,.0f}."
+            f"{supp_label}: Bill ₹{gross_amount:,.0f}, {cn_summary['pending_count']} pending credit notes ₹{pending_inr:,.0f}. Net Payable: ₹{net_payable:,.0f}."
+            if is_en
+            else f"{supp_label}: Bill ₹{gross_amount:,.0f}, {cn_summary['pending_count']} pending credit note ₹{pending_inr:,.0f}. Net Payable: ₹{net_payable:,.0f}."
         )
         _append_history(sess, "assistant", reply)
         total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
         return {
             "session_id": session_id,
             "transcript": clean_text,
+            "lang_mode": lang_mode,
             "action": "QUERY_NET_PAYABLE",
             "reply_text": reply,
             "ui_command": "show_supplier_card",
@@ -907,14 +1092,16 @@ async def process_copilot_turn(
         if supp and action == "QUERY_SUPPLIER_RISK":
             summary = _get_supplier_summary_data(db, supp)
             reply = (
-                f"{summary['supplier_name']}-la {summary['total_deliveries']} deliveries, "
-                f"{summary['open_claims_count']} open claims, total ₹{summary['total_disputed_value']:,.0f} disputed."
+                f"{summary['supplier_name']} has {summary['total_deliveries']} deliveries, {summary['open_claims_count']} open claims, total ₹{summary['total_disputed_value']:,.0f} disputed."
+                if is_en
+                else f"{summary['supplier_name']}-la {summary['total_deliveries']} deliveries, {summary['open_claims_count']} open claims, total ₹{summary['total_disputed_value']:,.0f} disputed."
             )
             _append_history(sess, "assistant", reply)
             total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
             return {
                 "session_id": session_id,
                 "transcript": clean_text,
+                "lang_mode": lang_mode,
                 "action": "QUERY_SUPPLIER_RISK",
                 "reply_text": reply,
                 "ui_command": "show_supplier_card",
@@ -985,12 +1172,13 @@ async def process_copilot_turn(
 
     # Clarification guard: container_count > 0 without units_per_container
     if c_cnt > 0 and u_per <= 0:
-        reply = "How many pieces per box?" if user_lang == "en" else "Oru petti-la ethana piece?"
+        reply = "How many pieces per box?" if is_en else "Oru petti-la ethana piece?"
         _append_history(sess, "assistant", reply)
         total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
         return {
             "session_id": session_id,
             "transcript": clean_text,
+            "lang_mode": lang_mode,
             "action": "ASK_CLARIFICATION",
             "reply_text": reply,
             "ui_command": "none",
@@ -999,15 +1187,39 @@ async def process_copilot_turn(
             "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
         }
 
-    # Check if we have a computable quantity
-    has_qty = (c_cnt > 0 and u_per > 0) or (direct_qty is not None and direct_qty > 0)
-    if not has_qty:
-        reply = plan.get("reply_text") or "Evlo quantity vandhirukku sollunga?"
+    amb_sups = plan.get("ambiguous_suppliers") or []
+    if amb_sups and not plan.get("supplier_name"):
+        names = " or ".join(amb_sups[:3])
+        reply = f"Which supplier did you mean: {names}?" if is_en else f"Endha supplier: {names}?"
         _append_history(sess, "assistant", reply)
         total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
         return {
             "session_id": session_id,
             "transcript": clean_text,
+            "lang_mode": lang_mode,
+            "action": "ASK_CLARIFICATION",
+            "reply_text": reply,
+            "ui_command": "none",
+            "card_data": {"ambiguous_suppliers": amb_sups},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
+
+    # Check if we have a computable quantity
+    has_qty = (c_cnt > 0 and u_per > 0) or (direct_qty is not None and direct_qty > 0)
+    if not has_qty:
+        default_ask = (
+            "I handle delivery counts, returns, and supplier credit notes. Try saying '8 boxes, 12 each, 2 damaged'."
+            if is_en
+            else "Delivery quantity illa return count sollunga, e.g. '8 petti, 12 piece, 2 damage'."
+        )
+        reply = plan.get("reply_text") or default_ask
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "lang_mode": lang_mode,
             "action": "ASK_CLARIFICATION",
             "reply_text": reply,
             "ui_command": "none",
@@ -1026,12 +1238,32 @@ async def process_copilot_turn(
         direct_received_qty=direct_qty,
     )
     received_qty = math_res["received_qty"]
-    billed_qty = _safe_float(draft_item.get("billed_qty"))
-    if billed_qty is None or billed_qty <= 0:
-        billed_qty = received_qty
+    explicit_billed = _safe_float(draft_item.get("billed_qty"))
+    billed_qty = explicit_billed if (explicit_billed is not None and explicit_billed > 0) else received_qty
     unit_price = _safe_float(draft_item.get("unit_price")) or 0.0
     item_name = draft_item.get("name") or "Goods"
     unit_label = draft_item.get("unit_label") or "piece"
+
+    if float(damaged) > float(received_qty):
+        sess["reconciled_preview"] = None
+        reply = (
+            f"Damaged count ({damaged}) is higher than received count ({received_qty:g}). Please correct the numbers."
+            if is_en
+            else f"Damaged count ({damaged}) received count ({received_qty:g})-ai vida adhigam. Sariyaana count sollunga."
+        )
+        _append_history(sess, "assistant", reply)
+        total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "session_id": session_id,
+            "transcript": clean_text,
+            "lang_mode": lang_mode,
+            "action": "ASK_CLARIFICATION",
+            "reply_text": reply,
+            "ui_command": "none",
+            "card_data": {"anomaly": "damaged_exceeds_received", "pending_draft": sess["pending_draft"]},
+            "auto_rearm_mic": True,
+            "timing_ms": {"asr_ms": round(asr_ms, 2), "nlu_ms": nlu_ms, "total_ms": total_ms, "path": path},
+        }
 
     supp = _resolve_supplier(db, supp_name, create_if_missing=True) if supp_name else None
     resolved_supp_name = supp.name if supp else (supp_name or "Walk-in Supplier")
@@ -1120,21 +1352,37 @@ async def process_copilot_turn(
         }
         sess["reconciled_preview"] = preview
 
-        parts = [f"{resolved_supp_name}, {item_name}: {math_res['formula']} vandhirukku"]
-        if rec.missing_qty > 0:
-            parts.append(f"{rec.missing_qty:g} short")
-        if rec.damaged_qty > 0:
-            parts.append(f"{rec.damaged_qty:g} damaged")
-        summary_line = ", ".join(parts) + "."
-        if rec.total_discrepancy_cost > 0:
-            summary_line += f" Total ₹{rec.total_discrepancy_cost:,.0f} loss."
-        reply = f"{summary_line} Confirm pannava, illa photo edukkava?"
+        if is_en:
+            parts = [f"{resolved_supp_name}, {item_name}: {math_res['formula']} received"]
+            if rec.missing_qty > 0:
+                parts.append(f"{rec.missing_qty:g} short")
+            if rec.damaged_qty > 0:
+                parts.append(f"{rec.damaged_qty:g} damaged")
+            summary_line = ", ".join(parts) + "."
+            if rec.total_discrepancy_cost > 0:
+                summary_line += f" Total ₹{rec.total_discrepancy_cost:,.0f} disputed."
+            if explicit_billed and explicit_billed > 0 and received_qty > 1.5 * explicit_billed:
+                summary_line += f" Received {received_qty:g} is over 1.5x billed {explicit_billed:g} — please verify before confirming."
+            reply = f"{summary_line} Should I confirm or take a photo?"
+        else:
+            parts = [f"{resolved_supp_name}, {item_name}: {math_res['formula']} vandhirukku"]
+            if rec.missing_qty > 0:
+                parts.append(f"{rec.missing_qty:g} short")
+            if rec.damaged_qty > 0:
+                parts.append(f"{rec.damaged_qty:g} damaged")
+            summary_line = ", ".join(parts) + "."
+            if rec.total_discrepancy_cost > 0:
+                summary_line += f" Total ₹{rec.total_discrepancy_cost:,.0f} loss."
+            if explicit_billed and explicit_billed > 0 and received_qty > 1.5 * explicit_billed:
+                summary_line += f" Bill {explicit_billed:g}-ai vida 1.5x adhigam, check pannittu confirm sollunga."
+            reply = f"{summary_line} Confirm pannava, illa photo edukkava?"
 
     _append_history(sess, "assistant", reply)
     total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
     return {
         "session_id": session_id,
         "transcript": clean_text,
+        "lang_mode": lang_mode,
         "action": "COMPOUND_RECEIVE",
         "reply_text": reply,
         "ui_command": "show_reconciliation_card",
