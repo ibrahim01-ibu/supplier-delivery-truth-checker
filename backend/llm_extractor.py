@@ -411,3 +411,73 @@ async def extract_voice_intent_with_llm(
     except Exception as exc:
         logger.warning("Tier 2 Fast NLU error: %s", type(exc).__name__)
         return None
+
+
+_LABEL_OCR_PROMPT = """You extract product batch and expiry label fields from a warehouse photo in India.
+Return ONLY a valid JSON object with these exact keys (use null when not visible):
+{"batch_code": string | null, "expiry_date": string | null, "mrp": number | null}"""
+
+
+async def extract_batch_label_from_image(
+    image_bytes: bytes,
+    mime_type: str = "image/jpeg",
+    timeout_seconds: float = 12.0,
+) -> Dict[str, Any]:
+    """Extract { batch_code, expiry_date, mrp } from product/carton label bytes via Groq Vision."""
+    empty = {"batch_code": None, "expiry_date": None, "mrp": None}
+    api_key = get_groq_api_key()
+    if not api_key or not image_bytes:
+        return empty
+
+    import base64
+    clean_mime = (mime_type or "image/jpeg").strip().lower()
+    if clean_mime not in ("image/jpeg", "image/jpg", "image/png", "image/webp"):
+        clean_mime = "image/jpeg"
+    img_b64 = base64.b64encode(image_bytes).decode("ascii")
+
+    payload = {
+        "model": VISION_MODEL,
+        "temperature": 0.0,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": _LABEL_OCR_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Read batch_code, expiry_date, and mrp from this label."},
+                    {"type": "image_url", "image_url": {"url": f"data:{clean_mime};base64,{img_b64}"}},
+                ],
+            },
+        ],
+    }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+    try:
+        resp = await _post_groq_chat(headers, payload, timeout_seconds)
+        if resp.status_code == 400 and "response_format" in resp.text:
+            payload.pop("response_format", None)
+            resp = await _post_groq_chat(headers, payload, timeout_seconds)
+        if resp.status_code != 200:
+            logger.warning("Groq Vision Label OCR HTTP %s", resp.status_code)
+            return empty
+
+        data = resp.json()
+        raw_content = data["choices"][0]["message"]["content"]
+        parsed = _parse_llm_json(raw_content)
+        if not isinstance(parsed, dict):
+            return empty
+
+        batch_val = str(parsed.get("batch_code") or "").strip() or None
+        exp_val = str(parsed.get("expiry_date") or "").strip() or None
+        mrp_val = _safe_float(parsed.get("mrp"), None)
+        return {
+            "batch_code": batch_val,
+            "expiry_date": exp_val,
+            "mrp": mrp_val,
+        }
+    except Exception as exc:
+        logger.warning("Groq Vision Label OCR failed: %s", type(exc).__name__)
+        return empty

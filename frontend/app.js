@@ -2401,6 +2401,25 @@ window.setLedgerFilter = function(mode) {
   loadGRNHistory();
 };
 
+window.settleGRN = async function(grnId) {
+  if (!grnId) return;
+  try {
+    const res = await fetch(`/api/grns/${encodeURIComponent(grnId)}/settle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (!res.ok) {
+      _setDockLiveCaption("Failed to settle credit note");
+      return;
+    }
+    _setDockLiveCaption("Credit note settled");
+    await loadGRNHistory();
+  } catch (e) {
+    _setDockLiveCaption("Settlement failed");
+  }
+};
+
 window.remindGRN = async function(grnId) {
   if (!grnId) return;
   try {
@@ -2528,20 +2547,22 @@ async function loadGRNHistory() {
       const tr = document.createElement("tr");
       const isClean = g.total_discrepancy_value === 0;
       const disputeSt = g.dispute_status || (isClean ? "NONE" : "OPEN");
+      const isSettled = disputeSt === "SETTLED";
       const ackSt = (g.supplier_ack_status || "PENDING").toUpperCase();
       const claimRaw = (g.claim_type || "SHORTAGE").toUpperCase();
       const claimShort = claimRaw === "EXPIRED_RETURN" ? "EXPIRED" : (claimRaw === "DAMAGED_RETURN" ? "DAMAGED" : "SHORTAGE");
       const claimCls = claimRaw === "EXPIRED_RETURN" ? "claim-expired" : (claimRaw === "DAMAGED_RETURN" ? "claim-damaged" : "claim-shortage");
       const claimPill = !isClean ? `<span class="claim-type-pill ${claimCls}">${claimShort}</span>` : "";
-      const isUnacked = !isClean && ackSt !== "ACKNOWLEDGED" && disputeSt !== "RESOLVED";
+      const isUnacked = !isClean && !isSettled && ackSt !== "ACKNOWLEDGED" && disputeSt !== "RESOLVED";
+      const canSettle = !isClean && !isSettled && disputeSt !== "RESOLVED";
       const daysPending = Number(g.days_pending || 0);
       const agingPill = isUnacked ? `<span class="aging-pill">${daysPending === 0 ? "0d" : `${daysPending}d pending`}</span>` : "";
-      const remindBtn = isUnacked
-        ? `<button class="btn btn-sm btn-remind" type="button" onclick="remindGRN('${g.id}')">Remind${g.reminder_count ? ` (${g.reminder_count})` : ""}</button>`
-        : "";
+      const remindBtn = `${isUnacked ? `<button class="btn btn-sm btn-remind" type="button" onclick="remindGRN('${g.id}')">Remind${g.reminder_count ? ` (${g.reminder_count})` : ""}</button>` : ""}${canSettle ? `<button class="btn btn-sm btn-settle" type="button" onclick="settleGRN('${g.id}')">Settle</button>` : ""}`;
       const statusBadge = isClean
         ? `<span class="status-badge badge-clean">CLEAN</span>`
-        : `<button type="button" class="status-badge badge-discrepancy dispute-toggle-btn" onclick="toggleGRNDispute('${g.id}', '${disputeSt === "OPEN" ? "RESOLVED" : "OPEN"}')" title="Tap to toggle OPEN / RESOLVED">${disputeSt}</button>${agingPill}`;
+        : (isSettled
+          ? `<span class="status-badge badge-clean">SETTLED</span>`
+          : `<button type="button" class="status-badge badge-discrepancy dispute-toggle-btn" onclick="toggleGRNDispute('${g.id}', '${disputeSt === "OPEN" ? "RESOLVED" : "OPEN"}')" title="Tap to toggle OPEN / RESOLVED">${disputeSt}</button>${agingPill}`);
 
       tr.innerHTML = `
         <td data-label="GRN number"><strong>${g.grn_number}</strong> ${claimPill}</td>
@@ -2901,15 +2922,64 @@ function _closeInAppCameraModal({ rearmVoice = true } = {}) {
   }
 }
 
+let _pendingGalleryMode = null;
+let _inspectionDraftGen = 0;
+let _activeLabelScanPromise = null;
+
+function _escapeHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function _triggerGalleryFallback(mode) {
+  _pendingGalleryMode = mode || "evidence";
   const targetId = mode === "invoice" ? "inv-scan-file" : "evidence-photo-input";
   document.getElementById(targetId)?.click();
+}
+
+async function runReturnLabelScan(file) {
+  if (!file) return;
+  const startGen = _inspectionDraftGen;
+  _setDockLiveCaption("Reading batch & expiry label...");
+  const scanPromise = (async () => {
+    try {
+      const fd = new FormData();
+      fd.append("file", file, file.name || "label.jpg");
+      if (typeof copilotSessionId === "string" && copilotSessionId) {
+        fd.append("session_id", copilotSessionId);
+      }
+      const res = await fetch("/api/returns/scan-label", { method: "POST", body: fd });
+      if (startGen !== _inspectionDraftGen) return;
+      if (res.ok) {
+        const data = await res.json();
+        if (startGen !== _inspectionDraftGen) return;
+        if (data.batch_code) _inspectionSheetState.batchCode = data.batch_code;
+        if (data.expiry_date) _inspectionSheetState.expiryDate = data.expiry_date;
+        if (data.batch_code || data.expiry_date) {
+          _setDockLiveCaption(`Label read: ${[data.batch_code, data.expiry_date].filter(Boolean).join(" · ")}`);
+          renderLiveInspectionSheet();
+        } else {
+          _setDockLiveCaption("Label captured (no batch/expiry text detected)");
+        }
+      }
+    } catch (e) {
+      if (startGen === _inspectionDraftGen) _setDockLiveCaption("Label scan skipped");
+    } finally {
+      if (_activeLabelScanPromise === scanPromise) _activeLabelScanPromise = null;
+    }
+  })();
+  _activeLabelScanPromise = scanPromise;
+  await scanPromise;
 }
 
 async function openInAppCamera(mode = "invoice") {
   if (_inappCameraOpening) return;
   _inappCameraOpening = true;
-  _inappCameraMode = mode === "evidence" ? "evidence" : "invoice";
+  _inappCameraMode = mode === "evidence" ? "evidence" : (mode === "label" ? "label" : "invoice");
   _inappVoiceWasActive = ContinuousVoiceEngine.state !== "PAUSED";
   ContinuousVoiceEngine.pause();
 
@@ -2920,12 +2990,14 @@ async function openInAppCamera(mode = "invoice") {
   const shutterBtn = document.getElementById("btn-inapp-shutter");
 
   if (titleEl) {
-    titleEl.textContent = _inappCameraMode === "invoice" ? "Scan Paper Invoice" : "Capture Evidence Photo";
+    titleEl.textContent = _inappCameraMode === "invoice"
+      ? "Scan Paper Invoice"
+      : (_inappCameraMode === "label" ? "Scan Batch & Expiry Label" : "Capture Evidence Photo");
   }
   if (subEl) {
     subEl.textContent = _inappCameraMode === "invoice"
       ? "Align the supplier bill inside the guide"
-      : "Frame the damaged goods or shortage";
+      : (_inappCameraMode === "label" ? "Frame printed Batch # and Expiry date" : "Frame the damaged goods or shortage");
   }
   if (shutterBtn) shutterBtn.disabled = false;
 
@@ -3000,6 +3072,8 @@ async function _captureInAppCameraFrame() {
   if (capturedFile) {
     if (mode === "invoice" && typeof _activeInvoiceScanHandler === "function") {
       await _activeInvoiceScanHandler(capturedFile);
+    } else if (mode === "label") {
+      await runReturnLabelScan(capturedFile);
     } else if (mode === "evidence" && typeof _activeEvidencePhotoHandler === "function") {
       await _activeEvidencePhotoHandler(capturedFile);
     }
@@ -3323,7 +3397,15 @@ document.addEventListener("DOMContentLoaded", () => {
     evBtn.addEventListener("click", () => openInAppCamera("evidence"));
     evInput.addEventListener("change", async () => {
       const file = evInput.files?.[0];
-      if (file) await _handleEvidencePhotoFile(file);
+      const pickMode = _pendingGalleryMode;
+      _pendingGalleryMode = null;
+      if (file) {
+        if (pickMode === "label") {
+          await runReturnLabelScan(file);
+        } else {
+          await _handleEvidencePhotoFile(file);
+        }
+      }
       if (continuousVadEnabled && currentPageName === "home") {
         setTimeout(() => ContinuousVoiceEngine.arm().catch(() => {}), 150);
       }
@@ -3624,6 +3706,8 @@ async function _ensureKnownSuppliersLoaded() {
 }
 
 function resetInspectionSheet() {
+  _inspectionDraftGen += 1;
+  _activeLabelScanPromise = null;
   Object.assign(_inspectionSheetState, {
     active: false,
     mode: "receive",
@@ -3687,22 +3771,36 @@ function renderLiveInspectionSheet() {
   }
 
   if (s.mode === "supplier_risk") {
+    const netRows = s.netPayable != null
+      ? `
+        <div class="sheet-row">
+          <span class="sheet-label">Gross Bill</span>
+          <span class="sheet-val sheet-mono">₹${Number(s.grossAmount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+        </div>
+        <div class="sheet-row sheet-row-total">
+          <span class="sheet-label">Net Payable (After Deductions)</span>
+          <span class="sheet-val sheet-mono val-positive">₹${Number(s.netPayable || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+        </div>
+      `
+      : `
+        <div class="sheet-row">
+          <span class="sheet-label">Deliveries</span>
+          <span class="sheet-val sheet-mono">${s.totalDeliveries ?? "—"}</span>
+        </div>
+      `;
     sheet.innerHTML = `
       <div class="sheet-header">
-        <span class="sheet-title">${s.supplierName || "Supplier Risk Ledger"}</span>
+        <span class="sheet-title">${_escapeHtml(s.supplierName || "Supplier Risk Ledger")}</span>
         <div class="sheet-header-right">
           <span class="badge">${s.openClaimsCount} OPEN</span>
           <button type="button" class="btn-sheet-cancel" id="btn-sheet-cancel">Cancel / New</button>
         </div>
       </div>
       <div class="sheet-rows">
+        ${netRows}
         <div class="sheet-row">
-          <span class="sheet-label">Deliveries</span>
-          <span class="sheet-val sheet-mono">${s.totalDeliveries ?? "—"}</span>
-        </div>
-        <div class="sheet-row">
-          <span class="sheet-label">Disputed Pending</span>
-          <span class="sheet-val sheet-mono val-danger">₹${Number(s.discrepancyCost || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+          <span class="sheet-label">Pending Credit Notes</span>
+          <span class="sheet-val sheet-mono val-danger">₹${Number((s.pendingCreditNotesTotal != null ? s.pendingCreditNotesTotal : s.discrepancyCost) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
         </div>
       </div>
     `;
@@ -3718,18 +3816,22 @@ function renderLiveInspectionSheet() {
     : "";
 
   const supplierHtml = s.supplierName
-    ? `<span class="sheet-val">${s.supplierName}</span>`
+    ? `<span class="sheet-val">${_escapeHtml(s.supplierName)}</span>`
     : `<span class="sheet-val sheet-placeholder">Listening for supplier name...</span>${supplierChipsHtml}`;
 
   const itemHtml = s.itemName
-    ? `<span class="sheet-val">${s.invoiceNumber ? `${s.invoiceNumber} · ` : ""}${s.itemName}</span>`
+    ? `<span class="sheet-val">${s.invoiceNumber ? `${_escapeHtml(s.invoiceNumber)} · ` : ""}${_escapeHtml(s.itemName)}</span>`
     : `<button type="button" class="btn-hairline sheet-inline-scan" id="btn-sheet-scan">Scan Paper Bill</button>`;
 
   const countText = s.receivedQty > 0
-    ? `${s.formula || s.receivedQty} = ${s.receivedQty} · ${s.missingQty} short · ${s.damagedQty} damaged`
-    : (s.heardTranscript ? `Heard: “${s.heardTranscript}”` : "Waiting for physical count...");
+    ? `${_escapeHtml(s.formula || s.receivedQty)} = ${_escapeHtml(s.receivedQty)} · ${_escapeHtml(s.missingQty)} short · ${_escapeHtml(s.damagedQty)} damaged`
+    : (s.heardTranscript ? `Heard: “${_escapeHtml(s.heardTranscript)}”` : "Waiting for physical count...");
 
   const disputedAmt = Number(s.discrepancyCost || 0);
+  const isReturnClaim = s.claimType === "EXPIRED_RETURN" || s.claimType === "DAMAGED_RETURN";
+  const labelScanAction = (isReturnClaim && !s.grnId)
+    ? `<button type="button" class="btn btn-sm btn-secondary copilot-scan-label-btn">Scan Batch Label</button>`
+    : "";
   const actionsHtml = s.grnId
     ? `
       <button type="button" class="btn btn-sm btn-secondary copilot-ev-btn">Capture Evidence Photo</button>
@@ -3739,17 +3841,17 @@ function renderLiveInspectionSheet() {
     : (s.receivedQty > 0
       ? `
         <button type="button" class="btn btn-sm btn-primary copilot-confirm-btn">Confirm &amp; Save GRN</button>
+        ${labelScanAction}
         <button type="button" class="btn btn-sm btn-secondary copilot-photo-btn">Take Evidence Photo</button>
       `
       : "");
 
-  const isReturnClaim = s.claimType === "EXPIRED_RETURN" || s.claimType === "DAMAGED_RETURN";
   const claimBadgeHtml = isReturnClaim
     ? `<span class="sheet-claim-badge ${s.claimType === "EXPIRED_RETURN" ? "claim-expired" : "claim-damaged"}">${s.claimType === "EXPIRED_RETURN" ? "EXPIRED RETURN" : "DAMAGED RETURN"}</span>`
     : `<span class="badge">${s.statusBadge || "IN PROGRESS"}</span>`;
   const batchMetaParts = [];
-  if (s.batchCode) batchMetaParts.push(`Batch ${s.batchCode}`);
-  if (s.expiryDate) batchMetaParts.push(`Exp ${s.expiryDate}`);
+  if (s.batchCode) batchMetaParts.push(`Batch ${_escapeHtml(s.batchCode)}`);
+  if (s.expiryDate) batchMetaParts.push(`Exp ${_escapeHtml(s.expiryDate)}`);
   const batchMetaRow = batchMetaParts.length
     ? `<div class="sheet-row"><span class="sheet-label">Batch / Expiry</span><span class="sheet-val sheet-mono">${batchMetaParts.join(" · ")}</span></div>`
     : "";
@@ -3795,12 +3897,16 @@ function renderLiveInspectionSheet() {
     _copilotConfirmInFlight = true;
     confirmBtn.disabled = true;
     try {
+      if (_activeLabelScanPromise) {
+        await Promise.race([_activeLabelScanPromise, new Promise((r) => setTimeout(r, 2500))]);
+      }
       await sendCopilotTurn("confirm");
     } finally {
       _copilotConfirmInFlight = false;
       confirmBtn.disabled = false;
     }
   });
+  sheet.querySelector(".copilot-scan-label-btn")?.addEventListener("click", () => openInAppCamera("label"));
   sheet.querySelector(".copilot-photo-btn")?.addEventListener("click", () => openInAppCamera("evidence"));
   sheet.querySelector(".copilot-ev-btn")?.addEventListener("click", () => {
     currentGRNId = s.grnId || currentGRNId;
@@ -3938,6 +4044,8 @@ function renderCopilotResponse(data) {
       Number(c.discrepancy_cost || 0)
     );
   } else if (data.ui_command === "show_evidence_share_card" && data.card_data) {
+    _inspectionDraftGen += 1;
+    _activeLabelScanPromise = null;
     const c = data.card_data;
     Object.assign(_inspectionSheetState, {
       active: true,
@@ -3968,6 +4076,9 @@ function renderCopilotResponse(data) {
       openClaimsCount: Number(c.open_claims_count || 0),
       totalDeliveries: c.total_deliveries ?? "—",
       discrepancyCost: Number(c.total_disputed_value || 0),
+      pendingCreditNotesTotal: c.pending_credit_notes_inr != null ? Number(c.pending_credit_notes_inr) : Number(c.total_disputed_value || 0),
+      grossAmount: c.gross_amount != null ? Number(c.gross_amount) : null,
+      netPayable: c.net_payable != null ? Number(c.net_payable) : null,
     });
     renderLiveInspectionSheet();
   } else if (data.transcript && _inspectionSheetState.active) {

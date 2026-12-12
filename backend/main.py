@@ -91,6 +91,7 @@ from backend.llm_extractor import (
     is_groq_configured,
     parse_natural_utterance,
     extract_invoice_from_image,
+    extract_batch_label_from_image,
     init_llm_http_client,
     close_llm_http_client,
 )
@@ -1250,6 +1251,8 @@ def list_grns(db: Session = Depends(get_db)):
             "expiry_date": g.expiry_date,
             "reminder_count": int(g.reminder_count or 0),
             "last_reminded_at": g.last_reminded_at.isoformat() if g.last_reminded_at else None,
+            "credit_note_ref": getattr(g, "credit_note_ref", None),
+            "settled_at": g.settled_at.isoformat() if getattr(g, "settled_at", None) else None,
             "days_pending": days_pending,
             "evidence_sha256": g.evidence_sha256,
             "supplier_ack_status": g.supplier_ack_status or "PENDING",
@@ -1272,6 +1275,69 @@ def list_grns(db: Session = Depends(get_db)):
 @app.get("/api/credit-notes/summary")
 def get_credit_notes_summary(supplier: Optional[str] = None, db: Session = Depends(get_db)):
     return compute_credit_notes_summary(db, supplier_query=supplier)
+
+
+@app.post("/api/returns/scan-label")
+async def scan_return_label(
+    file: UploadFile = File(...),
+    session_id: Optional[str] = Form(None),
+):
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty label image")
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Label image exceeds 10MB limit")
+    mime_type = file.content_type or "image/jpeg"
+    pre_gen = None
+    if session_id and session_id in COPILOT_SESSIONS:
+        pre_gen = COPILOT_SESSIONS[session_id].get("draft_generation", 0)
+    extracted = await extract_batch_label_from_image(raw_bytes, mime_type=mime_type)
+    if session_id and session_id in COPILOT_SESSIONS:
+        sess = COPILOT_SESSIONS[session_id]
+        if pre_gen is not None and sess.get("draft_generation", 0) != pre_gen:
+            return extracted
+        if isinstance(sess.get("pending_draft"), dict):
+            if extracted.get("batch_code"):
+                sess["pending_draft"]["batch_code"] = extracted["batch_code"]
+            if extracted.get("expiry_date"):
+                sess["pending_draft"]["expiry_date"] = extracted["expiry_date"]
+        if isinstance(sess.get("reconciled_preview"), dict):
+            if extracted.get("batch_code"):
+                sess["reconciled_preview"]["batch_code"] = extracted["batch_code"]
+            if extracted.get("expiry_date"):
+                sess["reconciled_preview"]["expiry_date"] = extracted["expiry_date"]
+    return extracted
+
+
+class SettleGRNRequest(BaseModel):
+    credit_note_ref: Optional[str] = None
+
+
+@app.post("/api/grns/{grn_id}/settle")
+def settle_grn_credit_note(
+    grn_id: str,
+    data: Optional[SettleGRNRequest] = None,
+    db: Session = Depends(get_db),
+):
+    grn = db.query(GoodsReceivedNote).filter(GoodsReceivedNote.id == grn_id).first()
+    if not grn:
+        raise HTTPException(status_code=404, detail="GRN not found")
+    if (grn.supplier_ack_status or "").upper() == "CONTESTED":
+        raise HTTPException(status_code=409, detail="Cannot settle a CONTESTED claim; reopen or resolve dispute first")
+    grn.dispute_status = "SETTLED"
+    grn.settled_at = datetime.utcnow()
+    if data and data.credit_note_ref and data.credit_note_ref.strip():
+        grn.credit_note_ref = data.credit_note_ref.strip()
+    db.commit()
+    db.refresh(grn)
+    return {
+        "grn_id": grn.id,
+        "grn_number": grn.grn_number,
+        "dispute_status": grn.dispute_status,
+        "supplier_ack_status": grn.supplier_ack_status or "PENDING",
+        "credit_note_ref": grn.credit_note_ref,
+        "settled_at": grn.settled_at.isoformat() if grn.settled_at else None,
+    }
 
 
 @app.post("/api/grns/{grn_id}/remind")
@@ -1330,6 +1396,7 @@ def update_grn_dispute_status(grn_id: str, data: DisputeStatusUpdate, db: Sessio
     if not grn:
         raise HTTPException(status_code=404, detail="GRN not found")
     grn.dispute_status = status_val
+    grn.settled_at = None
     db.commit()
     return {"id": grn.id, "grn_number": grn.grn_number, "dispute_status": grn.dispute_status}
 

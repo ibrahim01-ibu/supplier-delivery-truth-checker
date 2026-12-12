@@ -107,7 +107,8 @@ def _build_tally_xml(grn: GoodsReceivedNote, verify_url: str) -> str:
     ref_number = invoice_number or po_number or grn.grn_number
     disputed_val = round(float(grn.total_discrepancy_value or 0.0), 2)
     accepted_val = round(float(grn.total_accepted_value or 0.0), 2)
-    vch_type = "Debit Note" if disputed_val > 0 else "Receipt Note"
+    claim_type = (getattr(grn, "claim_type", None) or "SHORTAGE").upper()
+    vch_type = "Debit Note" if (claim_type in ("EXPIRED_RETURN", "DAMAGED_RETURN") or disputed_val > 0) else "Receipt Note"
 
     dt = grn.received_date
     if dt is not None:
