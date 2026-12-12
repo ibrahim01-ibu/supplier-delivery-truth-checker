@@ -78,6 +78,7 @@ def get_or_create_copilot_session(session_id: str) -> Dict[str, Any]:
             "active_grn_id": None,
             "pending_draft": {},
             "reconciled_preview": None,
+            "draft_generation": 0,
         }
     return COPILOT_SESSIONS[session_id]
 
@@ -130,12 +131,14 @@ def _get_supplier_summary_data(db: Session, supp: Supplier) -> Dict[str, Any]:
         func.coalesce(func.sum(case((GoodsReceivedNote.dispute_status == "OPEN", 1), else_=0)), 0).label("open_claims_count"),
         func.coalesce(func.sum(case((GoodsReceivedNote.dispute_status == "RESOLVED", 1), else_=0)), 0).label("resolved_claims_count"),
     ).filter(GoodsReceivedNote.supplier_id == supp.id).one()
+    pending_cn = compute_credit_notes_summary(db, supplier_id=supp.id)
     return {
         "supplier_id": supp.id,
         "supplier_name": supp.name,
         "total_deliveries": int(row.total_deliveries or 0),
         "discrepancy_count": int(row.discrepancy_count or 0),
         "total_disputed_value": round_currency(row.total_disputed_value or 0.0),
+        "pending_credit_notes_inr": pending_cn["total_pending_inr"],
         "open_claims_count": int(row.open_claims_count or 0),
         "resolved_claims_count": int(row.resolved_claims_count or 0),
     }
@@ -206,22 +209,65 @@ def _safe_int(val: Any, default: Optional[int] = None) -> Optional[int]:
         return default
 
 
+def _match_supplier_from_transcript(
+    transcript: str,
+    known_suppliers: List[Dict[str, str]],
+) -> tuple[Optional[Dict[str, str]], List[Dict[str, str]]]:
+    """Check ALL exact full-name matches before partial token matches; flag ambiguous partials."""
+    low = (transcript or "").lower().strip()
+    if not low:
+        return None, []
+    exact = [s for s in known_suppliers if s.get("name") and s["name"].lower() in low]
+    if len(exact) == 1:
+        return exact[0], []
+    if len(exact) > 1:
+        exact.sort(key=lambda s: len(s["name"]), reverse=True)
+        if len(exact[0]["name"]) > len(exact[1]["name"]):
+            return exact[0], []
+        return None, exact
+
+    partials: List[Dict[str, str]] = []
+    for s in known_suppliers:
+        s_low = (s.get("name") or "").lower()
+        if any(tok in low for tok in re.split(r"\W+", s_low) if len(tok) >= 4):
+            partials.append(s)
+    if len(partials) == 1:
+        return partials[0], []
+    if len(partials) > 1:
+        return None, partials
+    return None, []
+
+
 def _deterministic_fallback_plan(transcript: str, sess: Dict[str, Any], known_suppliers: List[Dict[str, str]]) -> Dict[str, Any]:
     """Deterministic fallback planner when GROQ_API_KEY is unset or Groq fails."""
     low = (transcript or "").lower().strip()
-    matched_sup = None
-    for s in known_suppliers:
-        s_low = s["name"].lower()
-        if s_low in low or any(tok in low for tok in re.split(r"\W+", s_low) if len(tok) >= 4):
-            matched_sup = s["name"]
-            break
+    matched_obj, ambiguous_sups = _match_supplier_from_transcript(transcript, known_suppliers)
+    matched_sup = matched_obj["name"] if matched_obj else None
 
     pay_q = extract_payment_check_query(transcript)
     if pay_q:
+        if ambiguous_sups:
+            names = " or ".join(s["name"] for s in ambiguous_sups[:3])
+            return {
+                "action": "ASK_CLARIFICATION",
+                "user_language": "ta_en",
+                "supplier_name": None,
+                "item": {},
+                "reply_text": f"Which supplier do you mean: {names}?",
+            }
+        if pay_q.get("ambiguous_amounts"):
+            return {
+                "action": "ASK_CLARIFICATION",
+                "user_language": "ta_en",
+                "supplier_name": matched_sup,
+                "item": {},
+                "reply_text": "Multiple bill amounts heard — please state the single gross bill amount.",
+            }
         return {
             "action": "QUERY_NET_PAYABLE",
             "user_language": "ta_en",
             "supplier_name": matched_sup,
+            "supplier_id": matched_obj["id"] if matched_obj else None,
             "gross_amount": pay_q["gross_amount"],
             "item": {},
             "reply_text": "",
@@ -328,15 +374,20 @@ async def _call_groq_orchestrator(
         return None
 
 
-def compute_credit_notes_summary(db: Session, supplier_query: Optional[str] = None) -> Dict[str, Any]:
+def compute_credit_notes_summary(
+    db: Session,
+    supplier_query: Optional[str] = None,
+    supplier_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """Deterministically aggregate open / unacknowledged credit note claims with aging days."""
     q = (
         db.query(GoodsReceivedNote)
         .options(joinedload(GoodsReceivedNote.supplier))
         .filter(GoodsReceivedNote.total_discrepancy_value > 0)
-        .order_by(GoodsReceivedNote.received_date.desc())
     )
-    grns = q.all()
+    if supplier_id:
+        q = q.filter(GoodsReceivedNote.supplier_id == supplier_id)
+    grns = q.order_by(GoodsReceivedNote.received_date.desc()).all()
     sup_filter = (supplier_query or "").strip().lower()
     now = datetime.utcnow()
     items: List[Dict[str, Any]] = []
@@ -459,6 +510,7 @@ def _persist_active_preview(db: Session, sess: Dict[str, Any]) -> Dict[str, Any]
     sess["active_grn_id"] = grn.id
     sess["pending_draft"] = {}
     sess["reconciled_preview"] = None
+    sess["draft_generation"] = sess.get("draft_generation", 0) + 1
 
     return {
         "saved": True,
@@ -500,6 +552,7 @@ async def process_copilot_turn(
             "active_grn_id": None,
             "pending_draft": {},
             "reconciled_preview": None,
+            "draft_generation": 0,
         }
         t_nlu0 = time.perf_counter()
         # Deterministic fast-path first on dry_run=True to cut onboarding latency
@@ -695,6 +748,7 @@ async def process_copilot_turn(
     if action == "CANCEL_RESET":
         sess["pending_draft"] = {}
         sess["reconciled_preview"] = None
+        sess["draft_generation"] = sess.get("draft_generation", 0) + 1
         reply = "Cancelled. Sollunga, next delivery enna?"
         _append_history(sess, "assistant", reply)
         total_ms = round(asr_ms + (time.perf_counter() - t0) * 1000.0, 2)
@@ -777,9 +831,19 @@ async def process_copilot_turn(
         }
 
     if action == "QUERY_NET_PAYABLE":
+        supp_id = plan.get("supplier_id")
         supp_query = plan.get("supplier_name") or sess.get("active_supplier_name") or None
+        if not supp_id and supp_query:
+            resolved_s = _resolve_supplier(db, supp_query, create_if_missing=False)
+            if resolved_s:
+                supp_id = resolved_s.id
+                supp_query = resolved_s.name
         gross_amount = round_currency(float(plan.get("gross_amount") or 0.0))
-        cn_summary = compute_credit_notes_summary(db, supplier_query=supp_query)
+        cn_summary = (
+            compute_credit_notes_summary(db, supplier_id=supp_id)
+            if supp_id
+            else compute_credit_notes_summary(db, supplier_query=supp_query)
+        )
         pending_inr = round_currency(float(cn_summary.get("total_pending_inr") or 0.0))
         net_payable = round_currency(max(0.0, gross_amount - pending_inr))
         supp_label = supp_query or "All Suppliers"

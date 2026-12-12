@@ -1288,9 +1288,14 @@ async def scan_return_label(
     if len(raw_bytes) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Label image exceeds 10MB limit")
     mime_type = file.content_type or "image/jpeg"
+    pre_gen = None
+    if session_id and session_id in COPILOT_SESSIONS:
+        pre_gen = COPILOT_SESSIONS[session_id].get("draft_generation", 0)
     extracted = await extract_batch_label_from_image(raw_bytes, mime_type=mime_type)
     if session_id and session_id in COPILOT_SESSIONS:
         sess = COPILOT_SESSIONS[session_id]
+        if pre_gen is not None and sess.get("draft_generation", 0) != pre_gen:
+            return extracted
         if isinstance(sess.get("pending_draft"), dict):
             if extracted.get("batch_code"):
                 sess["pending_draft"]["batch_code"] = extracted["batch_code"]
@@ -1317,10 +1322,9 @@ def settle_grn_credit_note(
     grn = db.query(GoodsReceivedNote).filter(GoodsReceivedNote.id == grn_id).first()
     if not grn:
         raise HTTPException(status_code=404, detail="GRN not found")
+    if (grn.supplier_ack_status or "").upper() == "CONTESTED":
+        raise HTTPException(status_code=409, detail="Cannot settle a CONTESTED claim; reopen or resolve dispute first")
     grn.dispute_status = "SETTLED"
-    grn.supplier_ack_status = "ACKNOWLEDGED"
-    if not grn.supplier_ack_at:
-        grn.supplier_ack_at = datetime.utcnow()
     grn.settled_at = datetime.utcnow()
     if data and data.credit_note_ref and data.credit_note_ref.strip():
         grn.credit_note_ref = data.credit_note_ref.strip()
@@ -1330,6 +1334,7 @@ def settle_grn_credit_note(
         "grn_id": grn.id,
         "grn_number": grn.grn_number,
         "dispute_status": grn.dispute_status,
+        "supplier_ack_status": grn.supplier_ack_status or "PENDING",
         "credit_note_ref": grn.credit_note_ref,
         "settled_at": grn.settled_at.isoformat() if grn.settled_at else None,
     }
@@ -1391,6 +1396,7 @@ def update_grn_dispute_status(grn_id: str, data: DisputeStatusUpdate, db: Sessio
     if not grn:
         raise HTTPException(status_code=404, detail="GRN not found")
     grn.dispute_status = status_val
+    grn.settled_at = None
     db.commit()
     return {"id": grn.id, "grn_number": grn.grn_number, "dispute_status": grn.dispute_status}
 

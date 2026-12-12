@@ -219,7 +219,8 @@ def test_scan_return_label_ocr_and_graceful_fallback(monkeypatch):
 
 
 def test_deterministic_net_payable_voice_query():
-    uid = uuid.uuid4().hex[:5]
+    import random, string
+    uid = "".join(random.choices(string.ascii_lowercase, k=6))
     sup_name = f"PayGuardSup-{uid}"
     with SessionLocal() as db:
         sup = Supplier(id=str(uuid.uuid4()), name=sup_name)
@@ -255,9 +256,15 @@ def test_deterministic_net_payable_voice_query():
     assert card["net_payable"] == 46800.0
     assert "46,800" in data["reply_text"]
 
+    # Bare "pannanum" without payment context must NOT trigger QUERY_NET_PAYABLE
+    from backend.voice_parser import extract_payment_check_query
+    assert extract_payment_check_query("8 petti receive pannanum") is None
+    assert extract_payment_check_query("bill scan pannanum") is None
+
 
 def test_settle_credit_note_zeroes_pending_summary():
-    uid = uuid.uuid4().hex[:5]
+    import random, string
+    uid = "".join(random.choices(string.ascii_lowercase, k=6))
     sup_name = f"SettleSup-{uid}"
     with SessionLocal() as db:
         sup = Supplier(id=str(uuid.uuid4()), name=sup_name)
@@ -289,11 +296,31 @@ def test_settle_credit_note_zeroes_pending_summary():
     assert settle_res.status_code == 200
     sj = settle_res.json()
     assert sj["dispute_status"] == "SETTLED"
+    assert sj["supplier_ack_status"] == "PENDING"
     assert sj["credit_note_ref"] == "CN-2026-88"
 
     after = client.get(f"/api/credit-notes/summary?supplier={sup_name}").json()
     assert after["pending_count"] == 0
     assert after["total_pending_inr"] == 0.0
+
+    # Reopening via PATCH .../dispute-status must clear settled_at and restore pending summary
+    reopen = client.patch(f"/api/grns/{grn_id}/dispute-status", json={"dispute_status": "OPEN"})
+    assert reopen.status_code == 200
+    with SessionLocal() as db:
+        refreshed = db.query(GoodsReceivedNote).filter(GoodsReceivedNote.id == grn_id).first()
+        assert refreshed.settled_at is None
+        assert refreshed.supplier_ack_status == "PENDING"
+    restored = client.get(f"/api/credit-notes/summary?supplier={sup_name}").json()
+    assert restored["pending_count"] == 1
+    assert restored["total_pending_inr"] == 950.0
+
+    # Settling a CONTESTED claim must be rejected with 409
+    with SessionLocal() as db:
+        row = db.query(GoodsReceivedNote).filter(GoodsReceivedNote.id == grn_id).first()
+        row.supplier_ack_status = "CONTESTED"
+        db.commit()
+    contested_res = client.post(f"/api/grns/{grn_id}/settle", json={})
+    assert contested_res.status_code == 409
 
 
 def test_tally_xml_emits_debit_note_for_expired_and_damaged_returns():

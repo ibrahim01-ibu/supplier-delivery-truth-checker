@@ -644,11 +644,21 @@ def extract_return_claim_metadata(transcript: str) -> Dict[str, Any]:
 
 
 _PAY_CHECK_KW_RE = re.compile(
-    r"\b(pay|deduct|settle|transfer|payment|bill-la|pannanum|kodukkanum|anuppanum)\b",
+    r"\b(pay|payable|deduct|balance|payment|transfer|settle)\b"
+    r"|\bbill(?:-la)?\b.*\b(pay|deduct|settle|kodukkanum|anuppanum|pannanum)\b"
+    r"|\b(pay|deduct|settle|kodukkanum|anuppanum|pannanum)\b.*\bbill(?:-la)?\b",
+    re.IGNORECASE,
+)
+_PAY_IDENTIFIER_SPAN_RE = re.compile(
+    r"\b(?:po|inv|invoice|grn|batch|lot|[a-z]{2,12})[-/][a-z0-9\-]*\d+[a-z0-9\-]*\b",
+    re.IGNORECASE,
+)
+_PAY_CURRENCY_NUM_RE = re.compile(
+    r"(?:₹|rs\.?|inr)\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?\b",
     re.IGNORECASE,
 )
 _PAY_AMOUNT_RE = re.compile(
-    r"(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?\b",
+    r"\b(\d[\d,]*(?:\.\d+)?)\s*(k)?\b",
     re.IGNORECASE,
 )
 
@@ -658,18 +668,37 @@ def extract_payment_check_query(transcript: str) -> Optional[Dict[str, Any]]:
     raw = (transcript or "").strip()
     if not raw or not _PAY_CHECK_KW_RE.search(raw):
         return None
-    # Avoid matching 'credit note' summary queries unless an explicit amount is given
-    amounts: List[float] = []
-    for m in _PAY_AMOUNT_RE.finditer(raw):
-        num_str = m.group(1).replace(",", "")
+
+    # Strip hyphenated/slashed identifiers (e.g. PO-2026-101, B-204, PayGuardSup-123) before extracting numbers
+    scrubbed = _PAY_IDENTIFIER_SPAN_RE.sub(" ", raw)
+
+    currency_amounts: List[float] = []
+    for m in _PAY_CURRENCY_NUM_RE.finditer(scrubbed):
         try:
-            val = float(num_str)
+            val = float(m.group(1).replace(",", ""))
         except ValueError:
             continue
         if m.group(2):
             val *= 1000.0
         if val >= 10.0:
-            amounts.append(val)
-    if not amounts:
+            currency_amounts.append(val)
+
+    candidates = currency_amounts
+    if not candidates:
+        candidates = []
+        for m in _PAY_AMOUNT_RE.finditer(scrubbed):
+            try:
+                val = float(m.group(1).replace(",", ""))
+            except ValueError:
+                continue
+            if m.group(2):
+                val *= 1000.0
+            if val >= 10.0:
+                candidates.append(val)
+
+    distinct = list(dict.fromkeys(candidates))
+    if not distinct:
         return None
-    return {"gross_amount": max(amounts)}
+    if len(distinct) > 1:
+        return {"gross_amount": None, "ambiguous_amounts": distinct}
+    return {"gross_amount": distinct[0]}
