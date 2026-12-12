@@ -2649,3 +2649,9 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); ou
   color: var(--state-warning);
   border: 1px solid rgba(245, 158, 11, 0.35);
 }
+
+.btn-settle {
+  background: rgba(34, 197, 94, 0.14);
+  color: var(--state-success);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}

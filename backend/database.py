@@ -116,6 +116,8 @@ class GoodsReceivedNote(Base):
     expiry_date = Column(String(40), nullable=True)
     reminder_count = Column(Integer, default=0)
     last_reminded_at = Column(DateTime, nullable=True)
+    credit_note_ref = Column(String(100), nullable=True)
+    settled_at = Column(DateTime, nullable=True)
 
     supplier = relationship("Supplier", back_populates="grns")
     purchase_order = relationship("PurchaseOrder", back_populates="grns")
@@ -199,6 +201,8 @@ def _ensure_schema_migrations(engine):
             conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS expiry_date VARCHAR(40)")
             conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS reminder_count INTEGER DEFAULT 0")
             conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS last_reminded_at TIMESTAMP")
+            conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS credit_note_ref VARCHAR(100)")
+            conn.exec_driver_sql("ALTER TABLE goods_received_notes ADD COLUMN IF NOT EXISTS settled_at TIMESTAMP")
             conn.commit()
         return
     if engine.dialect.name != "sqlite":
@@ -264,6 +268,8 @@ def _ensure_schema_migrations(engine):
             ("expiry_date", "VARCHAR(40)"),
             ("reminder_count", "INTEGER DEFAULT 0"),
             ("last_reminded_at", "DATETIME"),
+            ("credit_note_ref", "VARCHAR(100)"),
+            ("settled_at", "DATETIME"),
         ]
         for col_name, col_type in grn_new_cols:
             if col_name not in existing_grn:
