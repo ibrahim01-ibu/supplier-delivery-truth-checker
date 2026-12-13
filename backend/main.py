@@ -101,7 +101,7 @@ from backend.voice_orchestrator import (
     inject_scanned_invoice_into_copilot,
     compute_credit_notes_summary,
 )
-from backend.tts_service import synthesize_speech_mp3, open_speech_stream
+from backend.tts_service import synthesize_speech_mp3, open_speech_stream, open_tts_stream_with_meta
 
 # Initialize Database (supports isolated DATABASE_URL for tests while preserving production DB)
 engine, SessionLocal = init_db(os.getenv("DATABASE_URL"))
@@ -2010,13 +2010,22 @@ async def process_voice_form_audio(request: Request, db: Session = Depends(get_d
 class TTSRequest(BaseModel):
     text: str
     lang: str = "ta_en"
+    speaker: Optional[str] = None
 
 
 @app.post("/api/tts")
 async def tts_endpoint(data: TTSRequest):
     try:
-        chunk_gen = await open_speech_stream(data.text, data.lang)
-        return StreamingResponse(chunk_gen, media_type="audio/mpeg")
+        chunk_gen, meta = await open_tts_stream_with_meta(data.text, data.lang, speaker=data.speaker)
+        return StreamingResponse(
+            chunk_gen,
+            media_type="audio/mpeg",
+            headers={
+                "X-TTS-Provider": meta.get("tts_provider", "sarvam"),
+                "X-TTS-Speaker": meta.get("tts_speaker", ""),
+                "X-TTS-Model": meta.get("tts_model", ""),
+            },
+        )
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Neural TTS unavailable: {type(exc).__name__}")
 
