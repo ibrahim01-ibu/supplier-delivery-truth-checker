@@ -3662,6 +3662,9 @@ document.addEventListener("DOMContentLoaded", () => {
         currentSessionId = null;
         currentGRNId = null;
         isSessionCompleted = false;
+        _knownSuppliersCache = [];
+        _traceLastTurn = null;
+        if (typeof resetInspectionSheet === "function") resetInspectionSheet();
         await loadGRNHistory();
         await loadSupplierReliabilityCard();
         const supCount = data.suppliers ?? 2;
@@ -3746,6 +3749,15 @@ function _fallbackBrowserSpeech(text, lang, onEnd) {
     if (typeof onEnd === "function") onEnd();
     return;
   }
+  let settled = false;
+  const settle = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(guardTimer);
+    if (typeof onEnd === "function") onEnd();
+  };
+  const guardMs = Math.min(9000, Math.max(2500, String(text || "").length * 85));
+  const guardTimer = setTimeout(settle, guardMs);
   try {
     window.speechSynthesis.cancel();
     const utt = new SpeechSynthesisUtterance(text);
@@ -3754,11 +3766,11 @@ function _fallbackBrowserSpeech(text, lang, onEnd) {
     const voices = window.speechSynthesis.getVoices();
     const match = voices.find((v) => v.lang.startsWith(utt.lang.slice(0, 2))) || voices.find((v) => v.lang.startsWith("en"));
     if (match) utt.voice = match;
-    utt.onend = () => { if (typeof onEnd === "function") onEnd(); };
-    utt.onerror = () => { if (typeof onEnd === "function") onEnd(); };
+    utt.onend = settle;
+    utt.onerror = settle;
     window.speechSynthesis.speak(utt);
   } catch (e) {
-    if (typeof onEnd === "function") onEnd();
+    settle();
   }
 }
 
@@ -3786,6 +3798,8 @@ async function speakCopilotReply(text, langOrAutoRearm = false, onEndCallback = 
           ContinuousVoiceEngine.arm();
         }
       }, 180);
+    } else if (ContinuousVoiceEngine.state === "SPEAKING") {
+      ContinuousVoiceEngine.setState("PAUSED");
     }
   };
 
@@ -4608,6 +4622,8 @@ class _ContinuousVoiceEngine {
   }
 
   pause() {
+    this.pttHolding = false;
+    this.pttCancelPending = false;
     this.onsetMs = 0;
     this.speechDurationMs = 0;
     this.trailingSilenceMs = 0;
@@ -4646,7 +4662,7 @@ class _ContinuousVoiceEngine {
       this.endPushToTalk();
       return true;
     }
-    if (this.state === "PROCESSING") return false;
+    if (this.state === "PROCESSING" || this._arming) return false;
     if (this.state === "SPEAKING") stopAllTtsPlayback();
 
     this.pttCancelPending = false;
@@ -4814,11 +4830,11 @@ class _ContinuousVoiceEngine {
     this.trailingSilenceMs = 0;
 
     if (!forced && speechMs < 380) {
-      this.setState("ARMED");
+      this.setState(_handsFreeVadActive() ? "ARMED" : "PAUSED");
       return;
     }
     if (!chunks.length || totalSamples === 0) {
-      this.setState("ARMED");
+      this.setState(_handsFreeVadActive() ? "ARMED" : "PAUSED");
       return;
     }
 
