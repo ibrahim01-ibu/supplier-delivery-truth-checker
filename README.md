@@ -1,255 +1,127 @@
 # Supplier Delivery Truth Checker (SDTC)
 
-**Supplier Delivery Truth Checker (சப்ளையர் சரக்கு சரிபார்ப்பு அமைப்பு)** is a voice-operable goods receiving, purchase-order verification, and supplier discrepancy accountability web application built for small Indian businesses.
+**Voice-first forensic goods receiving and supplier credit-note guard for Indian B2B distributors.**
+
+- **Live Deployment:** https://supplier-delivery-truth-checker.onrender.com
+- **Health Endpoint:** https://supplier-delivery-truth-checker.onrender.com/health
+- **Status:** Production deployed on Render + Neon Postgres | 118/118 automated `pytest` tests passing
 
 ---
 
-## 1. Overview
+## 1. The Problem & User Reality
 
-Receiving and warehouse staff can operate the application in **Tamil (தமிழ்)**, **Indian English**, and **Tamlish (Romanized/code-mixed Tamil-English)** using either voice commands or standard typing/clicking. The system verifies physical deliveries against Purchase Orders (POs) and Supplier Invoices, tracks shortages, damages, and overbilling separately using deterministic Python arithmetic, and generates formal Goods Received Notes (GRNs) and Discrepancy Debit Note reports.
+High-SKU Indian B2B distributors (electricals, hardware, pharma, FMCG) receive 15 to 30 inward supplier deliveries daily at noisy loading docks.
 
----
-
-## 2. Problem Statement
-
-Small and mid-sized warehouses frequently face:
-- Manual, paper-based delivery checks that miss quantity shortages, damaged goods, or invoice overbilling.
-- Language barriers in voice interfaces that assume fluent English and fail on natural Tamil or Tamil-English code-mixed speech.
-- Risk of unintended actions when voice systems misinterpret negations (*"don't open..."*), questions (*"where is..."*), or background speech.
+- **The 3-Minute Dock Bottleneck:** A clerk's hands are full of cartons while the tempo driver waits to leave. Nobody walks to a front-office PC to type line items into TallyPrime or Marg ERP. Discrepancies get scribbled on paper slips or dropped into WhatsApp chats and buried within 48 hours.
+- **MSMED Act, 2006 (Section 2(b) & Section 15):** When buying from registered Micro or Small suppliers, failing to raise a written objection within **15 days** deems the goods accepted and locks the mandatory payment clock.
+- **CGST Act, 2017 (Section 34(1)):** Only the **supplier** can issue a GST Credit Note for shortages or returns. When dock shortages and damaged returns are never logged, no Credit Note is issued and the buyer absorbs the missing stock's principal plus GST.
+- **Illustrative Margin Impact:** For a distributor doing ₹5.0 Cr annual turnover at a 5% net margin (₹25.0L annual profit), just 1% unrecovered shortages and forgotten credit notes equals ₹5.0L—wiping out **20% of annual net profit**.
 
 ---
 
-## 3. Proposed Solution
+## 2. Proposed Solution & Why It Fits the User
 
-SDTC combines:
-- A **dual-path multilingual voice pipeline** (optional Sarvam AI Saaras v4 `codemix` ASR with automatic browser Web Speech API and manual UI fallbacks).
-- A **low-latency bilingual semantic intent engine** paired with a **deterministic safety & speech-act layer** that blocks negated, questioning, conflicting, and out-of-domain utterances before any action executes.
-- A **conversational state machine** for goods receiving, plus voice-guided workflows for adding Suppliers, Purchase Orders, and Supplier Invoices with explicit confirmation before database writes.
-- **Deterministic 3-way reconciliation** (PO vs. Invoice vs. Physical Receipt) with zero LLM involvement in financial calculations.
+SDTC replaces 3 to 5 minutes of skipped desktop data entry with a **15-second voice-first dock workflow**—requiring zero ERP setup, zero pre-loaded SKU catalog, zero bank/UPI access, and zero app installation for suppliers.
 
----
+- **Modality Discipline:** Voice handles human intent, supplier counts, and mid-turn corrections while hands hold cartons. The camera handles printed alphanumeric batch/expiry codes (`BX9042-K7`) and forensic photo proof—avoiding error-prone spelling aloud.
+- **Non-Invasive Adoption:** Sits in front of existing accounting software rather than replacing it, exporting native **TallyPrime Debit Note XML**.
 
-## 4. Core Features
+### Hero 1 — Dockside Receiving & Legal Objection
+1. **Scan or Speak:** Scan the supplier's paper bill or speak supplier and counts in English, Tamil, or Tanglish (with mid-turn corrections such as *"Wait no, make that 3 damaged"*).
+2. **Capture Forensic Proof:** Snap a carton photo (SHA-256 hashed at capture and stored in Neon Postgres `BYTEA`) and confirm by voice.
+3. **Zero-App Supplier Acknowledgment:** Share the `/verify/{grn_id}` link on WhatsApp. The supplier opens it in their mobile browser with zero login or install and taps **Acknowledge**.
 
-- **Voice-Operated Goods Receiving**: Guided turn-by-turn inspection, Tamil/English/Tamlish numeral and quantity parsing, contextual corrections, shortage/damage tracking, and confirmation before saving GRNs.
-- **Voice-Operated Master Data & Forms**: Conversational workflows to create Suppliers, Purchase Orders (multi-item), and Supplier Invoices, with manual form controls always available.
-- **Global Voice Navigation & Controls**: Natural-language navigation (`Home`, `Receive`, `Delivery History`, `Settings`, `Impact`, `Latest GRN`, `Download/Print Report`, `Theme`, `Language`, `Help`) plus optional shake-to-listen activation on supported mobile devices.
-- **Safety-First Intent Gating**: Clause segmentation, English/Tamil/Tamlish negation detection, question vs. polite-request disambiguation, multi-clause conflict detection, and out-of-domain rejection.
-- **3-Way Reconciliation & GRN Reporting**: Deterministic calculation of ordered, invoiced, received, damaged, missing, and overbilled quantities, plus printable/downloadable HTML GRN & Debit Note reports.
-- **Zero Mandatory API Keys**: Runs locally without cloud keys using browser Web Speech API and text/click inputs.
+### Hero 2 — Return Batch OCR & Pre-Payment Credit Note Guard
+1. **Log Returns with Batch OCR:** Speak damaged or expired returns and scan printed batch/expiry stamps via Vision OCR.
+2. **Voice Net Payable Guard:** Before transferring UPI or NEFT, the owner asks *"Pay Kumar Electricals 50,000."* Deterministic Python deducts all open credit notes for that exact `supplier_id` and speaks the Net Payable aloud.
+3. **ERP Export & Settlement:** Export a one-click **TallyPrime Debit Note XML** and track internal settlement separately from supplier acknowledgment.
 
 ---
 
-## 5. Technical Architecture
+## 3. Core Features (Live in Production)
 
+- **Multilingual Voice Pipeline:** Supports Indian English, Tamil, and Tanglish with strict per-turn language locking (`lang_mode`) across text responses and Edge TTS (`en-IN` / `ta-IN`).
+- **Mid-Turn Edits & Off-Script Recovery:** Supports quantity, damage, and unit-price corrections without restarting the draft, and rejects out-of-scope chatter without wiping active inspection state.
+- **Noisy-Hall Push-to-Talk (PTT) Guard:** Toggleable mode in Settings and the voice dock that hard-disables ambient VAD auto-triggering in 75–85 dB environments while preserving hands-free barge-in when off.
+- **Deterministic Anomaly Gates:** Blocks impossible entries (such as damaged count exceeding received count or received exceeding 1.5x invoiced quantity) before database writes.
+- **Forensic Custody & Attestation Split:** Evidence photos are SHA-256 hashed and persisted as Postgres `BYTEA`. Internal buyer `SETTLED` status is decoupled from `supplier_ack_status`; attempting to settle a `CONTESTED` claim returns HTTP `409`.
+- **Developer Telemetry Drawer (`Trace`):** Hidden by default (toggled via Settings or triple-tapping the header) showing live `ASR Tier`, `NLU Path`, `Financial Math`, `Lang Mode`, `DraftGen`, `Turn ID`, `Latency`, and `DB`.
+- **1-Tap Demo Reset:** `POST /api/demo/reset` cleanly restores demo suppliers, sample invoice `INV-KE-408`, and starting credit-note state across both SQLite and Postgres.
+
+---
+
+## 4. How the System Works Efficiently
+
+**Core Architectural Principle:** Probabilistic AI only interprets speech and reads printed labels. Deterministic Python owns 100% of financial arithmetic, validation, and database state.
+
+```text
+[Mobile Browser: 16 kHz Audio DSP | PTT / <50ms Local Barge-In | Camera Proof]
+                                      |
+                                      v
+[3-Tier ASR Failover: WisprFlow -> Sarvam Saaras -> Browser Web Speech API]
+                                      |
+                                      v
+[Hybrid 2-Tier NLU: Deterministic Fast-Path + Indian Phonetic Repair + 1.5s Bounded Groq Fallback]
+                                      |
+                                      v
+[Deterministic Python Financial Firewall: Anomaly Gates | draft_generation Concurrency | Zero LLM Math]
+                                      |
+                       +--------------+--------------+
+                       v                             v
+         [Neon Postgres (BYTEA Proof)]     [TallyPrime Debit Note XML]
 ```
-Microphone (Mobile / Desktop Browser)
-   │  VAD + MediaRecorder (.wav)        [Fallback: Web Speech API / Text Input]
-   ▼
-FastAPI Backend (backend/main.py)
-   ├── /api/asr/status, /api/receiving/audio, /api/voice/command-audio, /api/voice/workflow/audio
-   │      └── backend/asr_service.py (Optional Sarvam Saaras v4 codemix)
-   ├── Global Voice Routing (backend/global_voice_commands.py)
-   │      ├── backend/voice_safety_layer.py (clause split, negation, speech-act, domain grounding)
-   │      └── backend/semantic_intent_engine.py (NFC normalizer + TF-IDF/char n-gram classifier + slots/context)
-   ├── Receiving State Machine (backend/receiving_state_machine.py + backend/voice_parser.py)
-   ├── Form Voice Workflows (backend/voice_form_workflows.py + backend/voice_form_entities.py)
-   ├── Reconciliation & GRN Reports (backend/reconciliation.py + backend/grn_report.py)
-   └── SQLite Persistence (backend/database.py → local truth_checker.db)
-```
+
+### Engineering Safeguards Beyond APIs
+- **Optimistic Concurrency (`draft_generation`):** Async Vision OCR results are bound to a draft revision token. If an operator cancels or scans a new bill while OCR is in flight, stale results are discarded instead of corrupting the active GRN.
+- **Idempotency (`turn_id`):** Deduplicates retried requests during unstable mobile connectivity to prevent duplicate GRN writes.
+- **Measured Performance:** Cloud end-to-end turn latency is ~1.8–2.25s (p50) with `<50ms` client-side barge-in.
 
 ---
 
-## 6. Technology Stack
+## 5. Tech Stack
 
-- **Backend**: Python 3.10+, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, SQLite (`truth_checker.db`)
-- **Frontend**: Vanilla HTML5, CSS3, JavaScript (`frontend/index.html`, `frontend/style.css`, `frontend/app.js`), Web Audio API VAD, MediaRecorder, Web Speech API (recognition + SpeechSynthesis)
-- **ASR (Optional)**: Sarvam AI Saaras v4 (`saaras:v4`, `mode="codemix"`) via `httpx`
-- **Testing & Containerization**: `pytest`, FastAPI `TestClient`, Docker & Docker Compose
-
----
-
-## 7. Voice-Processing Workflow
-
-1. **Audio Capture**: Browser VAD detects speech segments and records WAV audio (or falls back to Web Speech API if Sarvam is unconfigured/unavailable).
-2. **Transcription**: `backend/asr_service.py` sends audio with domain keyterms to Sarvam Saaras v4 when `SARVAM_API_KEY` is configured.
-3. **Safety & Intent Understanding**:
-   - `voice_safety_layer.py` segments clauses, checks negation markers, classifies speech acts, and verifies SDTC domain grounding.
-   - `semantic_intent_engine.py` normalizes Tamil Unicode (NFC), Tamlish, and ASR spelling variants, then classifies via cached TF-IDF + character n-gram cosine similarity.
-4. **Action Routing & TTS**: `global_voice_commands.py` or `receiving_state_machine.py` / `voice_form_workflows.py` executes allowlisted actions or returns a clarification/rejection prompt spoken back to the user.
+- **Backend:** Python 3.10+, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x
+- **Database:** Managed Neon PostgreSQL (production, `BYTEA` evidence persistence) with SQLite fallback for local runs
+- **Frontend:** Vanilla HTML5, CSS3, JavaScript (Web Audio API, MediaRecorder, Web Share API)
+- **Voice & Vision Services:** WisprFlow, Sarvam AI, Groq (1.5s-bounded Tier-2 NLU fallback and Vision OCR), Edge TTS, browser Web Speech fallback
+- **Testing:** `pytest` (118 passed, 0 failed)
 
 ---
 
-## 8. Tamil / Tamlish & Code-Mixed Language Support
-
-- Supports Tamil script (e.g., `"கடைசி grn ஐ காட்டுங்க"`, `"டெலிவரி வரலாறு காட்டு"`), Romanized Tamil/Tamlish (e.g., `"Kadaisi GRN ah open pannu"`, `"Delivery history thora"`), and Indian English.
-- Parses Tamil spoken numerals (e.g., `ஒன்று`, `ஐந்து`, `நாப்பத்தி அஞ்சு`, `நூறு`) and mixed quantity phrases (`"40 bag vanthuchu, 2 damage"`) in `backend/voice_parser.py`.
-- Preserves record identifiers such as `PO-105` while normalizing directional particles like `ku po`.
-
----
-
-## 9. Semantic Intent & Safety Architecture
-
-Every global voice utterance passes through `evaluate_safety_policy()` before any allowlisted action can run:
-- **Negations** (`"Don't open latest GRN"`, `"Delivery history thora vendam"`, `"திறக்க வேண்டாம்"`): Rejected with `NO_EXECUTION`.
-- **Non-executable Questions** (`"Where is delivery history?"`, `"GRN open panna mudiyuma?"`): Return clarification without executing actions; polite requests (`"Could you please open settings for me?"`) are permitted when unambiguous.
-- **Conflicting / Multi-Clause Commands** (`"History open pannu, latest GRN download pannu"`): Trigger clarification listing candidate actions.
-- **Out-of-Domain Speech** (`"Play some Tamil songs"`, `"Lock the back door"`): Rejected safely.
-
-### Evaluation & Test Results
-- **Reproducible Automated Test Suite (`tests/`)**: `60 passed, 0 failed` via `pytest tests/ -v --tb=short` (includes Tamil/Tanglish numeral parsing, 55-utterance code-mixed benchmark in `tests/test_codemix_benchmark.py`, 3-way reconciliation, safety gating, and end-to-end API workflows).
-- **Internal Pre-Release Adversarial Evaluations** *(run locally during development; external evaluation scripts are not bundled in this repository)*:
-  - 308-utterance held-out evaluation: `304/308 (98.7%)` overall (`146/150` held-out paraphrases, `0` false executions across `36` negations, `24` non-executable questions, `30` conflict/ambiguous cases, and `36` out-of-domain utterances).
-  - 220-utterance adversarial regression evaluation: `213/220 (96.8%)` overall (`0` false executions across safety categories).
-
----
-
-## 10. Supplier, PO, Invoice, Receiving & GRN Workflows
-
-- **Suppliers**: Create and search suppliers (`backend/voice_form_workflows.py`, `/api/suppliers`).
-- **Purchase Orders**: Create multi-item POs with quantity/unit/price voice corrections and duplicate-PO prevention (`/api/purchase-orders`).
-- **Supplier Invoices**: Register invoices linked to existing POs with supplier/PO validation (`/api/invoices`).
-- **Goods Receiving & GRN**: Interactive line-by-line receiving (`/api/receiving/start`, `/api/receiving/audio`, `/api/receiving/utterance`) producing persisted GRNs (`/api/grns`, `/api/grns/{grn_id}/html`).
-
----
-
-## 11. Reconciliation Logic
-
-Implemented deterministically in `backend/reconciliation.py`:
-- Tracks **Ordered Qty (PO)**, **Invoiced Qty**, **Received Good Qty**, **Damaged Qty**, and **Missing/Shortage Qty** independently.
-- Computes **Invoice Overbilling** (`invoiced_qty - ordered_qty` when positive), **Shortage Deduction**, and **Damage Deduction** separately, along with total payable vs. discrepancy debit amounts.
-
----
-
-## 12. Installation & Environment Configuration
-
-### Prerequisites
-- Python 3.10+
-- Modern browser (Chrome or Edge recommended)
-- Docker & Docker Compose (optional)
-
-### Environment Variables
-Copy `.env.example` to `.env` (optional; the app runs without `SARVAM_API_KEY`):
+## 6. Local Setup & Verification
 
 ```bash
-cp .env.example .env
-```
+git clone https://github.com/ibrahim01-ibu/supplier-delivery-truth-checker.git
+cd supplier-delivery-truth-checker
 
-`.env.example` variables:
-- `SARVAM_API_KEY=` (optional; leave blank for Web Speech / manual mode)
-- `SARVAM_LANGUAGE_CODE=unknown`
-- `SARVAM_ASR_TIMEOUT=15.0`
-- `PORT=8000`
-
----
-
-## 13. Local Execution
-
-```bash
 python -m venv venv
 # Windows:
 .\venv\Scripts\activate
-# Linux/macOS:
+# Linux / macOS:
 source venv/bin/activate
 
 pip install -r requirements.txt
+cp .env.example .env
 uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-Open `http://localhost:8000`.
-
----
-
-## 14. Docker Deployment (Zero-Configuration Quickstart)
-
-### Prerequisites
-- Docker Desktop (or Docker Engine + Docker Compose v2)
-- No `.env` file, no `SARVAM_API_KEY`, and no pre-existing `truth_checker.db` are required.
-
-### Start the Application (One Command)
-```bash
-docker compose up --build
-```
-Or run in detached mode:
-```bash
-docker compose up -d --build
-```
-
-Access the application in your browser at: **`http://localhost:8000`**
-
-### Database Persistence
-- Docker Compose mounts a named Docker volume (`sdtc_data`) at `/app/data` and sets `DATABASE_URL=sqlite:////app/data/truth_checker.db`.
-- On first startup, the backend automatically creates `/app/data/truth_checker.db` and initializes an empty schema.
-- Local non-Docker Python runs (`uvicorn backend.main:app ...`) continue to use `./truth_checker.db` by default, keeping local development data separate.
-
-### Optional Sarvam AI Configuration
-- Without `SARVAM_API_KEY`, `/api/asr/status` reports `sarvam_configured: false` and the UI automatically falls back to browser Web Speech API and manual text/click controls.
-- To enable Sarvam Saaras v4 code-mixed ASR, copy `.env.example` to `.env` and set `SARVAM_API_KEY`, then restart the container.
-
-### Stop, Restart & Preserve Data
-- **Stop (preserves database volume)**: `docker compose stop` or `docker compose down`
-- **Restart**: `docker compose up -d`
-- **Warning**: Do **not** run `docker compose down -v` unless you intentionally want to wipe the `sdtc_data` database volume.
-
-### Troubleshooting
-- **Browser Web Speech fallback limitations**: Native `SpeechRecognition` is best supported in Google Chrome and Microsoft Edge over `http://localhost:8000` (secure context). Firefox, Safari, or offline/restricted environments may not support browser `SpeechRecognition`; manual typing and clicking remain fully functional on all screens.
-- **Mobile Bluetooth audio**: If a Bluetooth headset/SCO link returns silent frames in Chrome, disconnect Bluetooth or switch to the phone's built-in microphone.
-- **Health check**: Verify `http://localhost:8000/api/health` returns `{"status": "healthy", ...}` and `http://localhost:8000/api/asr/status` returns `200 OK`.
-
----
-
-## 15. Test Execution
+Run the full automated test suite:
 
 ```bash
-python -m pytest tests/ -v --tb=short
+python -m pytest tests/ -q --tb=short
 ```
 
 ---
 
-## 16. API Endpoint Overview
+## 7. Milestones & Roadmap
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/api/health` | Health check |
-| `GET`, `POST` | `/api/suppliers` | List or create suppliers |
-| `GET`, `POST` | `/api/purchase-orders` | List or create purchase orders |
-| `GET`, `POST` | `/api/invoices` | List or register supplier invoices |
-| `GET` | `/api/asr/status` | Check Sarvam ASR availability (never exposes secrets) |
-| `POST` | `/api/receiving/start` | Start a receiving session |
-| `POST` | `/api/receiving/audio` | Transcribe & process receiving audio |
-| `POST` | `/api/receiving/utterance` | Process receiving text utterance |
-| `GET` | `/api/grns` | List generated GRNs |
-| `GET` | `/api/grns/{grn_id}/html` | Render printable/downloadable GRN HTML |
-| `POST` | `/api/voice/command` | Classify & route global voice text command |
-| `POST` | `/api/voice/command-audio` | Transcribe & route global voice audio |
-| `POST` | `/api/voice/feedback` | Record user-confirmed intent feedback |
-| `POST` | `/api/voice/workflow/start` | Start voice workflow for Supplier / PO / Invoice |
-| `POST` | `/api/voice/workflow/utterance` | Process form workflow text turn |
-| `POST` | `/api/voice/workflow/audio` | Transcribe & process form workflow audio |
+### Completed (Live on `main`)
+- **M1 — Core Voice Receiving (Hero 1):** Bilingual English/Tamil/Tanglish voice receiving, Indian phonetic supplier matching, mid-turn edits, anomaly gates, and SHA-256 photo proof.
+- **M2 — Credit Note Guard (Hero 2):** Return logging, Camera Batch Label OCR, `supplier_id`-scoped Voice Net Payable Guard, TallyPrime Debit Note XML export, and HTTP `409` contested-claim protection.
+- **M3 — Production Hardening:** Neon Postgres `BYTEA` persistence, 3-tier ASR failover, `draft_generation` concurrency, `turn_id` idempotency, Noisy-Hall Push-to-Talk guard, live Telemetry Drawer, and 118 automated tests.
 
----
-
-## 17. Security Considerations
-
-- `.env` and `truth_checker.db` are excluded from version control via `.gitignore`.
-- `/api/asr/status` reports configuration status without returning `SARVAM_API_KEY`.
-- Audio upload endpoints enforce size and multipart part-count limits (`MAX_AUDIO_BYTES`, `max_files=1`).
-- Voice commands only execute allowlisted intents after passing deterministic safety checks; form/GRN writes require explicit user confirmation.
-
----
-
-## 18. Current Limitations
-
-- **ASR Dependency on Hardware/Network**: Sarvam Saaras v4 requires `SARVAM_API_KEY` and internet access; mobile Bluetooth SCO headsets that deliver empty audio frames can cause silent captures until routed through the device microphone.
-- **Classification Scope**: Semantic intent classification is scoped to the predefined SDTC allowlist; complex multi-clause requests require user clarification rather than automatic multi-step execution.
-- **Single-Node SQLite**: Uses local SQLite (`truth_checker.db`) suited for single-site or local evaluation use, not multi-tenant cloud clustering.
-- **Licensing**: No `LICENSE` file is currently included in this repository; an explicit open-source or proprietary license selection by the repository owner is still required.
-
----
-
-## 19. Future Development Opportunities
-
-- Add an explicit `LICENSE` file chosen by the repository owner.
-- Expand real-speaker Tamil/Tamlish warehouse audio benchmarks (`benchmarks/run_audio_benchmark.py`).
-- Add role-based authentication and PostgreSQL support for multi-warehouse deployments.
-- Support optional accounting/ERP export adapters (CSV/JSON) once target schemas are defined.
+### Next (Phase 2)
+- **Low-Latency Streaming:** Move from sequential HTTP cloud ASR/TTS to WebSocket streaming ASR + pre-cached prompt audio (targeting `<900ms` p50).
+- **Offline Godown Resilience:** IndexedDB store-and-forward queue for zero-signal basements.
+- **Multi-Tenant Security:** Tenant-scoped Postgres RLS and clerk-vs-owner RBAC (clerks log receipts; only owners approve payouts).
+- **Field Pilot:** 30-day pilot with regional electrical and hardware distributors (Coimbatore, Salem, Madurai) using a "free until first ₹10k recovered, then ₹999/mo" GTM model.
