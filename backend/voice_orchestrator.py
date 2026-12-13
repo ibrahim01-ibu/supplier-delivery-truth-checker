@@ -615,7 +615,52 @@ def _draft_recovery_reply(sess: Dict[str, Any], is_en: bool) -> str:
     )
 
 
+def _map_nlu_path(raw_path: Optional[str]) -> str:
+    """Collapse the internal planner path into the two-tier label shown to mentors."""
+    path = (raw_path or "").strip().lower()
+    if "groq" in path or "llm" in path:
+        return "tier2_llm_fallback"
+    return "deterministic"
+
+
 async def process_copilot_turn(
+    db: Session,
+    session_id: str,
+    transcript: str,
+    ui_context: Optional[Dict[str, Any]] = None,
+    asr_ms: float = 0.0,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Public turn entrypoint: runs the planner, then attaches mentor trace fields."""
+    result = await _process_copilot_turn_impl(
+        db=db,
+        session_id=session_id,
+        transcript=transcript,
+        ui_context=ui_context,
+        asr_ms=asr_ms,
+        dry_run=dry_run,
+    )
+    if isinstance(result, dict):
+        _attach_voice_trace(result, session_id)
+    return result
+
+
+def _attach_voice_trace(result: Dict[str, Any], session_id: str) -> None:
+    """Expose nlu_path / lang_mode / draft_generation (+ turn trace) on every turn."""
+    timing = result.get("timing_ms") if isinstance(result.get("timing_ms"), dict) else {}
+    result["nlu_path"] = _map_nlu_path(timing.get("path"))
+
+    sess = COPILOT_SESSIONS.get(session_id) if isinstance(session_id, str) else None
+    if not result.get("lang_mode"):
+        result["lang_mode"] = (sess or {}).get("lang_mode") or "en"
+    if result.get("draft_generation") is None:
+        result["draft_generation"] = int((sess or {}).get("draft_generation", 0) or 0)
+    result.setdefault("turn_id", uuid.uuid4().hex[:12])
+    result.setdefault("asr_tier", result.get("asr_provider_used") or "text")
+    result["financial_math"] = "python_deterministic"
+
+
+async def _process_copilot_turn_impl(
     db: Session,
     session_id: str,
     transcript: str,

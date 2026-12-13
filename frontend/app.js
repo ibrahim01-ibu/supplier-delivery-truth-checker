@@ -31,6 +31,14 @@ let vadPaused = false;
 let isSessionCompleted = false;
 let activeUploadController = null;
 
+// Noisy Hall Mode: when ON, ambient VAD auto-capture is disabled and the mic is
+// strictly push-to-talk (press/hold or tap to start, release/tap to send).
+let noisyHallMode = localStorage.getItem("sdtc_noisy_hall_ptt") === "true";
+let _pttPointerDown = false;
+let _pttPressStart = 0;
+let _pttLastPointerActionAt = 0;
+function _handsFreeVadActive() { return continuousVadEnabled && !noisyHallMode; }
+
 // ----------------- Read-Only Voice Diagnostic Logger -----------------
 const VOICE_DIAG_MAX_ENTRIES = 400;
 const _voiceDiagEntries = [];
@@ -116,6 +124,120 @@ window.__voiceDiag = {
     URL.revokeObjectURL(url);
   },
 };
+
+// ----------------- Mentor Telemetry Drawer (under-the-hood trace) -----------------
+let _traceOpen = false;
+let _traceLastTurn = null;
+let _traceDbLabel = "Neon Postgres";
+let _traceDbProbed = false;
+
+function _traceFinish() {
+  if (_traceOpen) _traceRender();
+}
+
+function _traceSetOpen(open) {
+  _traceOpen = Boolean(open);
+  const drawer = document.getElementById("trace-drawer");
+  const btn = document.getElementById("btn-trace-toggle");
+  if (drawer) drawer.classList.toggle("hidden", !_traceOpen);
+  if (btn) {
+    btn.classList.toggle("is-on", _traceOpen);
+    btn.setAttribute("aria-pressed", String(_traceOpen));
+  }
+  if (_traceOpen) {
+    _traceProbeDb();
+    _traceRender();
+  }
+}
+
+function _traceToggle() { _traceSetOpen(!_traceOpen); }
+
+function _traceSetText(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = value;
+}
+
+function _traceRender() {
+  const last = _traceLastTurn || {};
+  const summary = (window.__voiceDiag && typeof window.__voiceDiag.summary === "function")
+    ? window.__voiceDiag.summary()
+    : { p50_ms: 0, count: 0 };
+  const lastMs = Number(last.latency_ms || 0);
+  const p50 = Number(summary.p50_ms || 0);
+
+  _traceSetText("trace-asr", last.asr_tier || "—");
+  _traceSetText("trace-nlu", last.nlu_path || "—");
+  _traceSetText("trace-lang", last.lang_mode || "—");
+  _traceSetText("trace-draftgen", String(last.draft_generation ?? 0));
+  _traceSetText("trace-turn", last.turn_id ? String(last.turn_id).slice(0, 12) : "—");
+  _traceSetText("trace-latency", `${lastMs > 0 ? Math.round(lastMs) + " ms" : "—"} / ${p50 > 0 ? Math.round(p50) + " ms" : "—"}`);
+  _traceSetText("trace-db", _traceDbLabel);
+  _traceSetText("trace-math", "Python Deterministic (0 LLM)");
+  _traceSetText(
+    "trace-drawer-sub",
+    summary.count > 0
+      ? `${summary.count} turn${summary.count === 1 ? "" : "s"} · p95 ${Math.round(summary.p95_ms || 0)} ms`
+      : "No turn yet — speak or type a command."
+  );
+}
+
+function _traceNormalizeNluPath(data) {
+  if (data && data.nlu_path) return data.nlu_path;
+  const raw = String((data && data.timing_ms && data.timing_ms.path) || "").toLowerCase();
+  return (raw.includes("groq") || raw.includes("llm")) ? "tier2_llm_fallback" : "deterministic";
+}
+
+function _traceUpdateFromTurn(data, turnId) {
+  if (!data || typeof data !== "object") return;
+  const telemetry = data.telemetry || {};
+  const timing = data.timing_ms || {};
+  _traceLastTurn = {
+    asr_tier: data.asr_tier || data.asr_provider_used || telemetry.asr_provider_used || "text",
+    nlu_path: _traceNormalizeNluPath(data),
+    lang_mode: data.lang_mode || "—",
+    draft_generation: data.draft_generation ?? 0,
+    turn_id: data.turn_id || turnId || "",
+    latency_ms: Number(telemetry.total_ms ?? timing.total_ms ?? 0),
+  };
+  _traceFinish();
+}
+
+async function _traceProbeDb() {
+  if (_traceDbProbed) return;
+  _traceDbProbed = true;
+  try {
+    const res = await fetch("/health", { cache: "no-store" });
+    if (!res.ok) return;
+    const health = await res.json();
+    _traceDbLabel = health && health.db === "postgres" ? "Neon Postgres" : "SQLite (local)";
+    _traceFinish();
+  } catch (_e) {
+    // Keep the Neon Postgres default label.
+  }
+}
+
+let _traceTapCount = 0;
+let _traceTapTimer = null;
+
+function initTraceDrawer() {
+  document.getElementById("btn-trace-toggle")?.addEventListener("click", _traceToggle);
+  document.getElementById("btn-trace-close")?.addEventListener("click", () => _traceSetOpen(false));
+
+  // Discreet shortcut: triple-tap the app header title toggles the drawer.
+  document.querySelector(".top-bar-title")?.addEventListener("click", () => {
+    _traceTapCount += 1;
+    clearTimeout(_traceTapTimer);
+    _traceTapTimer = setTimeout(() => { _traceTapCount = 0; }, 900);
+    if (_traceTapCount >= 3) {
+      _traceTapCount = 0;
+      _traceToggle();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && _traceOpen) _traceSetOpen(false);
+  });
+}
 
 // DOM Elements
 const micBtn = document.getElementById("mic-btn");
@@ -844,10 +966,10 @@ function enterWorkspace(initialPage = "home", markOnboarded = true) {
     appShellEl?.classList.remove("hidden");
   }
   navigateTo(initialPage);
-  if (initialPage === "home" && continuousVadEnabled && ContinuousVoiceEngine.state === "PAUSED") {
+  if (initialPage === "home" && _handsFreeVadActive() && ContinuousVoiceEngine.state === "PAUSED") {
     _onbEnterArmTimer = setTimeout(() => {
       _onbEnterArmTimer = null;
-      if (currentPageName === "home" && continuousVadEnabled && ContinuousVoiceEngine.state === "PAUSED") {
+      if (currentPageName === "home" && _handsFreeVadActive() && ContinuousVoiceEngine.state === "PAUSED") {
         ContinuousVoiceEngine.arm();
       }
     }, 300);
@@ -980,7 +1102,7 @@ document.addEventListener("DOMContentLoaded", () => {
       playEarcon("open");
       unlockNeuralAudio();
       _setOnboardingStep(2);
-      if (continuousVadEnabled) {
+      if (_handsFreeVadActive()) {
         await ContinuousVoiceEngine.arm();
       }
       speakCopilotReply(cfg.cue, lang);
@@ -1028,6 +1150,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Global Voice Controls & Shake UI listeners
   document.getElementById("global-mic-btn")?.addEventListener("click", () => {
+    if (noisyHallMode) {
+      if (Date.now() - _pttLastPointerActionAt < 700) return;
+      ContinuousVoiceEngine.handleOrbTap();
+      return;
+    }
     if (isRecognitionActive) {
       globalCommandModeActive = false;
       toggleSpeechRecognition();
@@ -1130,10 +1257,10 @@ document.addEventListener("DOMContentLoaded", () => {
   function _closeFormModal(modalEl) {
     clearActiveFormWorkflow();
     modalEl?.classList.add("hidden");
-    if (_modalPausedContinuousVoice || (continuousVadEnabled && currentPageName === "home")) {
+    if (_modalPausedContinuousVoice || (_handsFreeVadActive() && currentPageName === "home")) {
       _modalPausedContinuousVoice = false;
       setTimeout(() => {
-        if (currentPageName === "home" && continuousVadEnabled && ContinuousVoiceEngine.state === "PAUSED") {
+        if (currentPageName === "home" && _handsFreeVadActive() && ContinuousVoiceEngine.state === "PAUSED") {
           ContinuousVoiceEngine.arm().catch(() => {});
         }
       }, 150);
@@ -1573,6 +1700,10 @@ async function startSarvamAudioPipeline() {
       }
 
       if (!isRecordingUtterance) {
+        if (noisyHallMode) {
+          vadConsecutiveActiveFrames = 0;
+          return;
+        }
         if (rms >= VAD_SPEECH_THRESHOLD) {
           vadConsecutiveActiveFrames += 1;
           if (vadConsecutiveActiveFrames >= VAD_ONSET_FRAMES) {
@@ -1589,7 +1720,7 @@ async function startSarvamAudioPipeline() {
         }
         const silentFor = now - lastSpeechAt;
         const duration = now - speechStartedAt;
-        if (silentFor >= VAD_SILENCE_MS || duration >= MAX_UTTERANCE_MS) {
+        if (!noisyHallMode && (silentFor >= VAD_SILENCE_MS || duration >= MAX_UTTERANCE_MS)) {
           _finishUtteranceRecording();
         }
       }
@@ -1780,6 +1911,37 @@ function _finishUtteranceRecording() {
   if (mediaRecorder && mediaRecorder.state === "recording") {
     mediaRecorder.stop();
   }
+}
+
+// Legacy receive-page push-to-talk (Noisy Hall Mode)
+async function legacyPushToTalkBegin() {
+  if (!noisyHallMode) return;
+  if (activeAsrEngine !== "sarvam") {
+    if (!isRecognitionActive && speechRecognition) {
+      isRecognitionActive = true;
+      speechRecognition.lang = currentLanguage;
+      try { speechRecognition.start(); } catch (_e) {}
+    }
+    return;
+  }
+  if (!isRecognitionActive) await startSarvamAudioPipeline();
+  if (!isRecognitionActive || isSessionCompleted) return;
+  if (!isRecordingUtterance) {
+    playEarcon("open");
+    _beginUtteranceRecording(Date.now());
+  }
+}
+
+function legacyPushToTalkEnd() {
+  if (!noisyHallMode) return;
+  if (activeAsrEngine !== "sarvam") {
+    if (isRecognitionActive && speechRecognition) {
+      isRecognitionActive = false;
+      try { speechRecognition.stop(); } catch (_e) {}
+    }
+    return;
+  }
+  if (isRecordingUtterance) _finishUtteranceRecording();
 }
 
 function stopSarvamAudioPipeline(nextState = "ready", nextLabel = "Voice paused") {
@@ -2103,6 +2265,13 @@ function initSpeechRecognition() {
 }
 
 function toggleSpeechRecognition() {
+  if (noisyHallMode && Date.now() - _pttLastPointerActionAt < 700) return;
+  if (noisyHallMode) {
+    const capturing = activeAsrEngine === "sarvam" ? isRecordingUtterance : isRecognitionActive;
+    if (capturing) legacyPushToTalkEnd();
+    else legacyPushToTalkBegin();
+    return;
+  }
   if (activeAsrEngine === "sarvam") {
     if (isRecognitionActive) {
       stopSarvamAudioPipeline();
@@ -2150,7 +2319,7 @@ async function startReceivingSession() {
     stepIndicatorEl.textContent = `${data.state}`;
 
     // Auto-engage mic once
-    if (!isRecognitionActive) {
+    if (!isRecognitionActive && !noisyHallMode) {
       if (activeAsrEngine === "sarvam") {
         await startSarvamAudioPipeline();
       } else if (speechRecognition) {
@@ -2913,7 +3082,7 @@ function _closeInAppCameraModal({ rearmVoice = true } = {}) {
       modal?.classList.add("hidden");
     }
   } finally {
-    if (rearmVoice && (_inappVoiceWasActive || (continuousVadEnabled && currentPageName === "home"))) {
+    if (rearmVoice && (_inappVoiceWasActive || (_handsFreeVadActive() && currentPageName === "home"))) {
       _inappVoiceWasActive = false;
       setTimeout(() => {
         ContinuousVoiceEngine.arm().catch(() => {});
@@ -3230,7 +3399,7 @@ document.addEventListener("DOMContentLoaded", () => {
     invScanInput.addEventListener("change", () => {
       const file = invScanInput.files?.[0];
       if (file) runInvoiceOCRScan(file);
-      if (continuousVadEnabled && currentPageName === "home") {
+      if (_handsFreeVadActive() && currentPageName === "home") {
         setTimeout(() => ContinuousVoiceEngine.arm().catch(() => {}), 150);
       }
     });
@@ -3406,7 +3575,7 @@ document.addEventListener("DOMContentLoaded", () => {
           await _handleEvidencePhotoFile(file);
         }
       }
-      if (continuousVadEnabled && currentPageName === "home") {
+      if (_handsFreeVadActive() && currentPageName === "home") {
         setTimeout(() => ContinuousVoiceEngine.arm().catch(() => {}), 150);
       }
     });
@@ -3463,7 +3632,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (vadLabel) vadLabel.textContent = continuousVadEnabled ? "Enabled" : "Disabled";
       if (!continuousVadEnabled) {
         ContinuousVoiceEngine.pause();
-      } else if (currentPageName === "home") {
+      } else if (currentPageName === "home" && !noisyHallMode) {
         ContinuousVoiceEngine.arm();
       }
     });
@@ -3481,10 +3650,11 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   document.getElementById("btn-reset-demo")?.addEventListener("click", async () => {
     if (!confirm("Reset all deliveries, invoices, and suppliers to the clean demo dataset?")) return;
+    const btn = document.getElementById("btn-reset-demo");
+    if (btn) { btn.disabled = true; btn.textContent = "Resetting…"; }
     try {
-      const res = await fetch("/api/admin/reset-demo", {
+      const res = await fetch("/api/demo/reset", {
         method: "POST",
-        headers: { "X-Demo-Reset": "confirm" },
         cache: "no-store",
       });
       if (res.ok) {
@@ -3497,16 +3667,21 @@ document.addEventListener("DOMContentLoaded", () => {
         const supCount = data.suppliers ?? 2;
         const grnCount = data.grns ?? 6;
         showGlobalVoiceBanner("Demo Reset", `Demo reset: ${supCount} suppliers, ${grnCount} deliveries loaded`);
+        if (_traceOpen) _traceRender();
       } else {
         const err = await res.json().catch(() => ({}));
         alert(`Failed to reset demo data: ${err.detail || res.status}`);
       }
     } catch (e) {
       alert("Failed to reset demo data.");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Reset Demo Data"; }
     }
   });
 
   // 6. Voice-First Copilot Orb, Dictation & Inline Cards
+  initNoisyHallControls();
+  initTraceDrawer();
   initVoiceCopilot();
 });
 
@@ -3603,7 +3778,7 @@ async function speakCopilotReply(text, langOrAutoRearm = false, onEndCallback = 
   }
   const finish = () => {
     if (typeof onEndCallback === "function") onEndCallback();
-    if (!wasPaused && continuousVadEnabled && handsFreeVoiceLoop) {
+    if (!wasPaused && _handsFreeVadActive() && handsFreeVoiceLoop) {
       setTimeout(() => {
         const onbFlow = document.getElementById("onboarding-flow");
         const onbActive = onbFlow && !onbFlow.classList.contains("hidden");
@@ -4000,8 +4175,9 @@ function _appendCopilotBubble(role, text) {
   }
 }
 
-function renderCopilotResponse(data) {
+function renderCopilotResponse(data, turnId = null) {
   if (!data) return;
+  _traceUpdateFromTurn(data, turnId);
   if (data.transcript && _handleVoiceOsCommand(data.transcript)) {
     return;
   }
@@ -4136,7 +4312,7 @@ async function sendCopilotTurn(transcript, turnId = null) {
           e2e_ms: Math.round(performance.now() - t0),
           ...(data.telemetry || {}),
         });
-        renderCopilotResponse(data);
+        renderCopilotResponse(data, tid);
         return;
       }
       if (attempt === 0 && res.status >= 500) continue;
@@ -4285,6 +4461,8 @@ class _ContinuousVoiceEngine {
     this.speechDurationMs = 0;
     this.trailingSilenceMs = 0;
     this._arming = false;
+    this.pttHolding = false;
+    this.pttCancelPending = false;
   }
 
   setState(nextState) {
@@ -4318,11 +4496,11 @@ class _ContinuousVoiceEngine {
     if (copOrb) copOrb.style.transform = "";
 
     const msgMap = {
-      ARMED: "Listening — speak naturally",
-      CAPTURING: "Hearing you...",
+      ARMED: noisyHallMode ? "Push-to-talk — hold the mic" : "Listening — speak naturally",
+      CAPTURING: noisyHallMode ? "Push-to-talk — release to send" : "Hearing you...",
       PROCESSING: "Processing...",
       SPEAKING: "Speaking reply...",
-      PAUSED: "Mic paused — tap mic to resume",
+      PAUSED: noisyHallMode ? "Push-to-talk — tap mic to speak" : "Mic paused — tap mic to resume",
     };
     const msg = msgMap[this.state] || msgMap.PAUSED;
     if (onbStatus && this.state !== "PROCESSING") onbStatus.textContent = msg;
@@ -4441,6 +4619,14 @@ class _ContinuousVoiceEngine {
   }
 
   handleOrbTap() {
+    if (noisyHallMode) {
+      // Pointer handlers already resolved this gesture (hold-to-talk / tap-to-stop).
+      if (Date.now() - _pttLastPointerActionAt < 700) return;
+      if (this.state === "CAPTURING") this.endPushToTalk();
+      else if (this.state === "SPEAKING") { stopAllTtsPlayback(); this.beginPushToTalk(); }
+      else if (this.state === "ARMED" || this.state === "PAUSED") this.beginPushToTalk();
+      return;
+    }
     if (this.state === "CAPTURING") {
       this.forceCommit();
     } else if (this.state === "SPEAKING") {
@@ -4451,6 +4637,59 @@ class _ContinuousVoiceEngine {
     } else if (this.state === "PAUSED") {
       this.arm();
     }
+  }
+
+  async beginPushToTalk() {
+    if (!noisyHallMode) return false;
+    if (this.state === "CAPTURING") {
+      // Second tap while capturing = stop & send.
+      this.endPushToTalk();
+      return true;
+    }
+    if (this.state === "PROCESSING") return false;
+    if (this.state === "SPEAKING") stopAllTtsPlayback();
+
+    this.pttCancelPending = false;
+    this.pttHolding = true;
+    const ok = await this.arm();
+    if (!ok) {
+      this.pttHolding = false;
+      return false;
+    }
+    if (this.pttCancelPending || !this.pttHolding) {
+      this.pttCancelPending = false;
+      this.pttHolding = false;
+      return false;
+    }
+    this.capturedChunks = [];
+    this.capturedSamples = 0;
+    this.preRollChunks = [];
+    this.preRollSamples = 0;
+    this.onsetMs = 0;
+    this.speechDurationMs = 0;
+    this.trailingSilenceMs = 0;
+    this.setState("CAPTURING");
+    setVoiceState("listening", "Listening — release to send");
+    _diagLog("ptt_capture_start", { sessionId: currentSessionId, page: currentPageName });
+    return true;
+  }
+
+  endPushToTalk() {
+    this.pttHolding = false;
+    if (this.state === "CAPTURING") {
+      _diagLog("ptt_capture_end", {
+        capturedMs: Math.round((this.capturedSamples / (this.sampleRate || 48000)) * 1000),
+        speechMs: Math.round(this.speechDurationMs || 0),
+      });
+      if (this.capturedSamples === 0) {
+        this.setState(_handsFreeVadActive() ? "ARMED" : "PAUSED");
+        return;
+      }
+      this._sealAndSubmit(true);
+      return;
+    }
+    // Release arrived while the async arm() was still resolving: drop this press.
+    this.pttCancelPending = true;
   }
 
   forceCommit() {
@@ -4518,6 +4757,11 @@ class _ContinuousVoiceEngine {
 
     if (this.state === "ARMED") {
       this._pushPreRoll(frameCopy);
+      // Noisy Hall Mode: ambient noise must never auto-start a recording.
+      if (noisyHallMode) {
+        this.noiseFloor = Math.min(0.045, Math.max(0.004, this.noiseFloor * 0.94 + frameRms * 0.06));
+        return;
+      }
       if (frameRms > onsetThresh) {
         this.onsetMs += frameMs;
         if (this.onsetMs >= 120) {
@@ -4549,6 +4793,11 @@ class _ContinuousVoiceEngine {
     }
 
     const totalCapturedMs = (this.capturedSamples / this.sampleRate) * 1000.0;
+    if (noisyHallMode) {
+      // Push-to-talk stops strictly on release/tap; only a safety cap closes a stuck hold.
+      if (totalCapturedMs >= MAX_UTTERANCE_MS) this._sealAndSubmit(true);
+      return;
+    }
     if (this.trailingSilenceMs >= 1100 || totalCapturedMs >= 15000) {
       this._sealAndSubmit(false);
     }
@@ -4594,6 +4843,83 @@ class _ContinuousVoiceEngine {
 
 const ContinuousVoiceEngine = new _ContinuousVoiceEngine();
 
+// ----------------- Noisy Hall Mode (Push-to-Talk) controls -----------------
+function _applyNoisyHallMode(next, { persist = true } = {}) {
+  noisyHallMode = Boolean(next);
+  if (persist) {
+    try { localStorage.setItem("sdtc_noisy_hall_ptt", String(noisyHallMode)); } catch (_e) {}
+  }
+  const toggle = document.getElementById("toggle-noisy-hall");
+  if (toggle) toggle.checked = noisyHallMode;
+  const label = document.getElementById("noisy-hall-label");
+  if (label) label.textContent = noisyHallMode ? "Enabled" : "Disabled";
+  const quick = document.getElementById("btn-ptt-quick");
+  if (quick) {
+    quick.classList.toggle("is-on", noisyHallMode);
+    quick.setAttribute("aria-pressed", String(noisyHallMode));
+    quick.textContent = noisyHallMode ? "PTT ON" : "PTT";
+  }
+  _diagLog("noisy_hall_mode", { enabled: noisyHallMode });
+  ContinuousVoiceEngine._syncUI();
+
+  if (!persist) return;
+
+  if (noisyHallMode) {
+    // Park ambient capture: the next recording starts only from a press/tap.
+    if (ContinuousVoiceEngine.state !== "PAUSED") ContinuousVoiceEngine.pause();
+    if (isRecordingUtterance) _finishUtteranceRecording();
+  } else if (currentPageName === "home" && continuousVadEnabled) {
+    ContinuousVoiceEngine.arm().catch(() => {});
+  }
+  showGlobalVoiceBanner(
+    "Noisy Hall",
+    noisyHallMode ? "Push-to-talk ON — hold or tap the mic to speak" : "Hands-free voice resumed"
+  );
+}
+
+function _bindPushToTalkButton(el, { legacy = false } = {}) {
+  if (!el) return;
+  el.addEventListener("pointerdown", (e) => {
+    if (!noisyHallMode) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    _pttPointerDown = true;
+    _pttPressStart = Date.now();
+    _pttLastPointerActionAt = Date.now();
+    try { el.setPointerCapture(e.pointerId); } catch (_e) {}
+    if (legacy) legacyPushToTalkBegin();
+    else ContinuousVoiceEngine.beginPushToTalk();
+  });
+  const release = () => {
+    if (!noisyHallMode || !_pttPointerDown) return;
+    _pttPointerDown = false;
+    _pttLastPointerActionAt = Date.now();
+    // Short tap leaves capture running (tap again to stop); a hold sends on release.
+    if (Date.now() - _pttPressStart >= 280) {
+      if (legacy) legacyPushToTalkEnd();
+      else ContinuousVoiceEngine.endPushToTalk();
+    }
+  };
+  el.addEventListener("pointerup", release);
+  el.addEventListener("pointercancel", release);
+}
+
+function initNoisyHallControls() {
+  _applyNoisyHallMode(noisyHallMode, { persist: false });
+  document.getElementById("btn-ptt-quick")?.addEventListener("click", () => _applyNoisyHallMode(!noisyHallMode));
+  const settingsToggle = document.getElementById("toggle-noisy-hall");
+  settingsToggle?.addEventListener("change", () => _applyNoisyHallMode(settingsToggle.checked));
+
+  // Copilot voice bar + onboarding orb: push-to-talk through the copilot engine.
+  _bindPushToTalkButton(document.getElementById("btn-copilot-orb"));
+  _bindPushToTalkButton(document.getElementById("onb-orb-btn"));
+  _bindPushToTalkButton(document.getElementById("global-mic-btn"));
+
+  // Legacy receive-page mic controls: push-to-talk through the Sarvam/Web-Speech pipeline.
+  _bindPushToTalkButton(document.getElementById("mic-btn"), { legacy: true });
+  document.querySelectorAll(".mic-btn-dock").forEach((el) => _bindPushToTalkButton(el, { legacy: true }));
+}
+
+
 async function submitOnboardingSoundcheckAudio(wavBlob) {
   const statusEl = document.getElementById("onb-orb-status");
   if (statusEl) statusEl.textContent = "Listening complete — transcribing...";
@@ -4619,11 +4945,11 @@ async function submitOnboardingSoundcheckAudio(wavBlob) {
       const errJson = await res.json().catch(() => ({}));
       const detail = errJson?.detail?.message || errJson?.detail || `HTTP ${res.status}`;
       if (statusEl) statusEl.textContent = `Voice check error (${detail}) — tap Simulate or Skip`;
-      if (continuousVadEnabled) ContinuousVoiceEngine.arm();
+      if (_handsFreeVadActive()) ContinuousVoiceEngine.arm();
     }
   } catch (err) {
     if (statusEl) statusEl.textContent = `Upload failed (${err?.message || "network"}) — tap Simulate or Skip`;
-    if (continuousVadEnabled) ContinuousVoiceEngine.arm();
+    if (_handsFreeVadActive()) ContinuousVoiceEngine.arm();
   } finally {
     clearTimeout(stageTimer);
   }
@@ -4645,15 +4971,15 @@ function _runWebSpeechFallbackToCopilot(turnId) {
       const text = ev?.results?.[0]?.[0]?.transcript || "";
       if (text.trim()) {
         sendCopilotTurn(text.trim(), turnId);
-      } else if (continuousVadEnabled) {
+      } else if (_handsFreeVadActive()) {
         ContinuousVoiceEngine.arm();
       }
     };
     rec.onerror = () => {
-      if (!handled && continuousVadEnabled) ContinuousVoiceEngine.arm();
+      if (!handled && _handsFreeVadActive()) ContinuousVoiceEngine.arm();
     };
     rec.onend = () => {
-      if (!handled && continuousVadEnabled) ContinuousVoiceEngine.arm();
+      if (!handled && _handsFreeVadActive()) ContinuousVoiceEngine.arm();
     };
     rec.start();
     return true;
@@ -4698,10 +5024,10 @@ async function submitCopilotAudio(wavBlob) {
         return;
       }
       if (data.transcript) _appendCopilotBubble("user", data.transcript);
-      renderCopilotResponse(data);
+      renderCopilotResponse(data, tid);
     } else if (res.status === 503 && _runWebSpeechFallbackToCopilot(tid)) {
       return;
-    } else if (continuousVadEnabled) {
+    } else if (_handsFreeVadActive()) {
       ContinuousVoiceEngine.arm();
     }
   } catch (err) {
@@ -4710,12 +5036,12 @@ async function submitCopilotAudio(wavBlob) {
       return;
     }
     _appendCopilotBubble("ai", "Audio upload failed — use Wispr Flow dictation or retry.");
-    if (continuousVadEnabled) ContinuousVoiceEngine.arm();
+    if (_handsFreeVadActive()) ContinuousVoiceEngine.arm();
   } finally {
     if (_audioAbortController === ctrl) _audioAbortController = null;
     clearTimeout(stageTimer);
     if (ContinuousVoiceEngine.state === "PROCESSING") {
-      ContinuousVoiceEngine.setState(continuousVadEnabled ? "ARMED" : "PAUSED");
+      ContinuousVoiceEngine.setState(_handsFreeVadActive() ? "ARMED" : "PAUSED");
     }
   }
 }
