@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Supplier Delivery Truth Checker</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="style.css?v=20261213c" />
+  <link rel="stylesheet" href="style.css?v=20261213d" />
   <style>
     /* Additive only: Noisy-Hall PTT pill + mentor telemetry drawer (no theme overrides). */
     .ptt-pill-btn {
@@ -892,6 +892,17 @@
                 <p class="setting-hint">Turns off ambient VAD auto-triggering. Hold the mic (or tap to start / tap to stop) and speak — loud hall noise never hijacks the mic.</p>
               </div>
               <div class="settings-subsection">
+                <h4>Voice Persona (Sarvam Bulbul v4)</h4>
+                <div class="setting-row">
+                  <label for="select-tts-speaker">Voice Speaker</label>
+                  <select id="select-tts-speaker" aria-label="Select TTS Voice Persona">
+                    <option value="aarti">Aarti (Customer)</option>
+                    <option value="aayan">Aayan (Conversational)</option>
+                  </select>
+                </div>
+                <p class="setting-hint">Applies to Tamil, Tanglish, and English voice replies.</p>
+              </div>
+              <div class="settings-subsection">
                 <h4>Hands-Free Voice Loop</h4>
                 <div class="setting-row">
                   <label for="toggle-handsfree-loop">Auto-listen after prompt</label>
@@ -1216,8 +1227,8 @@
     </div>
   </div>
 
-  <script src="vendor/gsap.min.js?v=20261213c"></script>
-  <script src="motion.js?v=20261213c"></script>
-  <script src="app.js?v=20261213c"></script>
+  <script src="vendor/gsap.min.js?v=20261213d"></script>
+  <script src="motion.js?v=20261213d"></script>
+  <script src="app.js?v=20261213d"></script>
 </body>
 </html>

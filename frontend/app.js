@@ -1432,6 +1432,7 @@ async function initAsrStatus() {
 // ----------------- Speech Synthesis (System Voice) -----------------
 
 let ttsResumeTimer = null;
+let selectedTtsSpeaker = localStorage.getItem("sdtc_tts_speaker") || "aarti";
 let handsFreeVoiceLoop = localStorage.getItem("sdtc_handsfree_loop") !== "false";
 let _handsFreeAutoStopTimer = null;
 let _earconCtx = null;
@@ -3733,6 +3734,15 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
   }
+  const speakerSelect = document.getElementById("select-tts-speaker");
+  if (speakerSelect) {
+    speakerSelect.value = selectedTtsSpeaker === "aayan" ? "aayan" : "aarti";
+    speakerSelect.addEventListener("change", () => {
+      selectedTtsSpeaker = speakerSelect.value === "aayan" ? "aayan" : "aarti";
+      localStorage.setItem("sdtc_tts_speaker", selectedTtsSpeaker);
+      showGlobalVoiceBanner("Voice Persona", `Speaker set to ${selectedTtsSpeaker === "aayan" ? "Aayan (Conversational)" : "Aarti (Customer)"}`);
+    });
+  }
   const hfToggle = document.getElementById("toggle-handsfree-loop");
   const hfLabel = document.getElementById("handsfree-toggle-label");
   if (hfToggle) {
@@ -3912,11 +3922,15 @@ async function speakCopilotReply(text, langOrAutoRearm = false, onEndCallback = 
     const res = await fetch("/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, lang }),
+      body: JSON.stringify({ text, lang, speaker: selectedTtsSpeaker }),
       signal: ctrl.signal,
     });
     const ttsTtfbMs = Math.round(performance.now() - ttsStart);
-    _recordVoiceTurnTelemetry({ tts_ttfb_ms: ttsTtfbMs });
+    _recordVoiceTurnTelemetry({
+      tts_ttfb_ms: ttsTtfbMs,
+      tts_provider: res.headers.get("X-TTS-Provider") || undefined,
+      tts_speaker: res.headers.get("X-TTS-Speaker") || undefined,
+    });
     clearTimeout(timeoutId);
     if (!res.ok) {
       _fallbackBrowserSpeech(text, lang, finish);
@@ -5211,7 +5225,7 @@ function initVoiceCopilot() {
     fetch("/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: defCue, lang: _onbSelectedLang || "ta-IN" }),
+      body: JSON.stringify({ text: defCue, lang: _onbSelectedLang || "ta-IN", speaker: selectedTtsSpeaker }),
     }).catch(() => {});
   } catch (e) {}
 }
