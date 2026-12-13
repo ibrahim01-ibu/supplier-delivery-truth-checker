@@ -2943,13 +2943,17 @@ function _formatISTTimestamp(date = new Date()) {
   return `${yyyy}-${mm}-${dd} ${hh}:${mi} IST`;
 }
 
+let lastCommittedGRN = null;
+let lastEvidencePhotoFile = null;
+let lastEvidenceSha256 = null;
+
 function _stampImageOnCanvas(file, userName, refCode) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
       URL.revokeObjectURL(url);
-      const maxDim = 1280;
+      const maxDim = 1024;
       let w = img.naturalWidth || img.width;
       let h = img.naturalHeight || img.height;
       if (w > maxDim || h > maxDim) {
@@ -2975,24 +2979,119 @@ function _stampImageOnCanvas(file, userName, refCode) {
 
       canvas.toBlob((blob) => {
         if (!blob) return reject(new Error("Canvas compression failed"));
-        resolve({ blob, timestamp: ts, dataUrl: canvas.toDataURL("image/jpeg", 0.85) });
-      }, "image/jpeg", 0.85);
+        resolve({ blob, timestamp: ts, dataUrl: canvas.toDataURL("image/jpeg", 0.72) });
+      }, "image/jpeg", 0.72);
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Failed to load image")); };
     img.src = url;
   });
 }
 
-function _buildWhatsAppSummaryText() {
-  const supp = document.getElementById("meta-supplier")?.textContent || "Supplier";
-  const ref = document.getElementById("meta-po")?.textContent || currentGRNId || "Delivery";
-  const disc = document.getElementById("debit-amount")?.textContent || "₹0.00";
-  const reason = document.getElementById("debit-reason")?.textContent || "";
+function _formatMemoFromSource(src) {
+  const supp = src.supplier_name || "Supplier";
+  const ref = src.invoice_ref || src.grn_number || src.grn_id || "Delivery";
+  const dispAmt = Number(src.disputed_value || 0);
+  const discStr = `₹${dispAmt.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  let details = src.shortage_summary || "";
+  if (!details) {
+    const parts = [];
+    if (Number(src.received_qty || 0) > 0) parts.push(`${src.received_qty} received`);
+    if (Number(src.missing_qty || 0) > 0) parts.push(`${src.missing_qty} short`);
+    if (Number(src.damaged_qty || 0) > 0) parts.push(`${src.damaged_qty} damaged`);
+    details = parts.length ? `${src.item_name || "Goods"}: ${parts.join(", ")}` : "Discrepancy logged";
+  }
   const ts = latestEvidenceTimestamp || _formatISTTimestamp();
-  const verifyLine = currentGRNId
-    ? `\nVerify & Respond: ${window.location.origin}/verify/${encodeURIComponent(currentGRNId)}`
+  const gid = src.grn_id || currentGRNId;
+  const verifyLine = gid
+    ? `\nProof & Acknowledge (0 app install): ${window.location.origin}/verify/${encodeURIComponent(gid)}`
     : "";
-  return `SDTC Commercial Discrepancy Memo\nSupplier: ${supp}\nRef: ${ref}\nDisputed Value: ${disc}\nDetails: ${reason}\nRecorded: ${ts}${verifyLine}`;
+  const sha = src.evidence_sha256 || lastEvidenceSha256;
+  const shaLine = sha ? `\nEvidence SHA-256: ${String(sha).slice(0, 16)}` : "";
+  return `SDTC Commercial Discrepancy Memo\nSupplier: ${supp}\nRef: ${ref}\nDisputed Value: ${discStr}\nDetails: ${details}\nRecorded: ${ts}${verifyLine}${shaLine}`;
+}
+
+function _buildWhatsAppSummaryText() {
+  if (lastCommittedGRN) {
+    return _formatMemoFromSource(lastCommittedGRN);
+  }
+  if (_inspectionSheetState && _inspectionSheetState.active && (_inspectionSheetState.receivedQty > 0 || _inspectionSheetState.supplierName)) {
+    const s = _inspectionSheetState;
+    return _formatMemoFromSource({
+      grn_id: s.grnId || currentGRNId,
+      grn_number: s.grnNumber,
+      supplier_name: s.supplierName || "Supplier",
+      invoice_ref: s.invoiceNumber || s.grnNumber || s.grnId || currentGRNId,
+      disputed_value: Number(s.discrepancyCost || 0),
+      item_name: s.itemName || "Goods",
+      received_qty: s.receivedQty,
+      missing_qty: s.missingQty,
+      damaged_qty: s.damagedQty,
+      evidence_sha256: lastEvidenceSha256,
+    });
+  }
+  const domSupp = (document.getElementById("meta-supplier")?.textContent || "").trim();
+  const domRef = (document.getElementById("meta-po")?.textContent || "").trim();
+  const domDisc = (document.getElementById("debit-amount")?.textContent || "").trim();
+  const domReason = (document.getElementById("debit-reason")?.textContent || "").trim();
+  if (domSupp && domSupp !== "-") {
+    const ts = latestEvidenceTimestamp || _formatISTTimestamp();
+    const verifyLine = currentGRNId
+      ? `\nProof & Acknowledge (0 app install): ${window.location.origin}/verify/${encodeURIComponent(currentGRNId)}`
+      : "";
+    const shaLine = lastEvidenceSha256 ? `\nEvidence SHA-256: ${String(lastEvidenceSha256).slice(0, 16)}` : "";
+    return `SDTC Commercial Discrepancy Memo\nSupplier: ${domSupp}\nRef: ${domRef && domRef !== "-" ? domRef : (currentGRNId || "Delivery")}\nDisputed Value: ${domDisc || "₹0.00"}\nDetails: ${domReason}${verifyLine}${shaLine}\nRecorded: ${ts}`;
+  }
+  return _formatMemoFromSource({
+    grn_id: currentGRNId,
+    supplier_name: "Supplier",
+    invoice_ref: currentGRNId || "Delivery",
+    disputed_value: 0,
+  });
+}
+
+async function _resolveWhatsAppMemoText() {
+  if (lastCommittedGRN || (_inspectionSheetState && _inspectionSheetState.active && (_inspectionSheetState.receivedQty > 0 || _inspectionSheetState.supplierName))) {
+    return _buildWhatsAppSummaryText();
+  }
+  const domSupp = (document.getElementById("meta-supplier")?.textContent || "").trim();
+  if (domSupp && domSupp !== "-") {
+    return _buildWhatsAppSummaryText();
+  }
+  if (currentGRNId) {
+    try {
+      const res = await fetch("/api/grns", { cache: "no-store" });
+      if (res.ok) {
+        const list = await res.json();
+        const found = Array.isArray(list) ? list.find((g) => g.id === currentGRNId) : null;
+        if (found) {
+          return _formatMemoFromSource({
+            grn_id: found.id,
+            grn_number: found.grn_number,
+            supplier_name: found.supplier_name,
+            invoice_ref: found.invoice_number || found.po_number || found.grn_number,
+            disputed_value: found.total_discrepancy_value,
+            evidence_sha256: found.evidence_sha256,
+          });
+        }
+      }
+    } catch (_e) {}
+  }
+  return _buildWhatsAppSummaryText();
+}
+
+async function _shareDiscrepancyOnWhatsApp() {
+  const memoText = await _resolveWhatsAppMemoText();
+  const shareFile = lastEvidencePhotoFile
+    || (latestEvidenceBlob ? new File([latestEvidenceBlob], latestEvidenceFilename || "evidence.jpg", { type: "image/jpeg" }) : null);
+  if (shareFile && typeof navigator.share === "function" && typeof navigator.canShare === "function" && navigator.canShare({ files: [shareFile] })) {
+    try {
+      await navigator.share({ title: "SDTC Discrepancy Memo", text: memoText, files: [shareFile] });
+      return;
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+  }
+  window.open(`https://wa.me/?text=${encodeURIComponent(memoText)}`, "_blank", "noopener");
 }
 
 function _updateUnitMathCardUI() {
@@ -3211,7 +3310,7 @@ async function _captureInAppCameraFrame() {
     const videoEl = document.getElementById("inapp-camera-video");
     const rawW = (videoEl && videoEl.videoWidth) || 1280;
     const rawH = (videoEl && videoEl.videoHeight) || 960;
-    const scale = rawW > 1280 ? 1280 / rawW : 1;
+    const scale = rawW > 1024 ? 1024 / rawW : 1;
     const targetW = Math.max(1, Math.round(rawW * scale));
     const targetH = Math.max(1, Math.round(rawH * scale));
 
@@ -3223,7 +3322,7 @@ async function _captureInAppCameraFrame() {
       ctx.drawImage(videoEl, 0, 0, targetW, targetH);
     }
 
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.72));
     if (blob) {
       const filename = mode === "invoice" ? "invoice_capture.jpg" : "evidence_capture.jpg";
       try {
@@ -3512,9 +3611,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   async function _handleEvidencePhotoFile(file) {
     if (!file) return;
-    const targetGrnId = currentGRNId;
+    const targetGrnId = currentGRNId || _inspectionSheetState.grnId || (lastCommittedGRN && lastCommittedGRN.grn_id) || null;
+    if (targetGrnId && !currentGRNId) currentGRNId = targetGrnId;
     const targetSessionId = currentSessionId;
-    const refCode = document.getElementById("meta-po")?.textContent || targetGrnId || "SDTC-GRN";
+    const refCode = (lastCommittedGRN && lastCommittedGRN.grn_number) || _inspectionSheetState.grnNumber || document.getElementById("meta-po")?.textContent || targetGrnId || "SDTC-GRN";
     const safeRef = String(refCode).replace(/[^A-Za-z0-9_-]/g, "_");
     const metaTxt = document.getElementById("evidence-meta-text");
     const previewRow = document.getElementById("evidence-preview-row");
@@ -3530,6 +3630,7 @@ document.addEventListener("DOMContentLoaded", () => {
       latestEvidenceDeliveryId = targetGrnId;
       latestEvidenceTimestamp = stamped.timestamp;
       latestEvidenceFilename = `evidence_${safeRef}.jpg`;
+      lastEvidencePhotoFile = new File([stamped.blob], latestEvidenceFilename, { type: "image/jpeg" });
 
       const previewImg = document.getElementById("evidence-preview-img");
       if (previewImg) previewImg.src = stamped.dataUrl;
@@ -3543,6 +3644,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const upRes = await fetch(`/api/grns/${encodeURIComponent(targetGrnId)}/evidence`, { method: "POST", body: fd });
         if (upRes.ok) {
           const upData = await upRes.json();
+          lastEvidenceSha256 = upData.evidence_sha256 || upData.sha256_hash || null;
+          if (lastCommittedGRN && lastCommittedGRN.grn_id === targetGrnId) {
+            lastCommittedGRN.evidence_sha256 = lastEvidenceSha256;
+          }
           if (currentGRNId === targetGrnId && metaTxt) {
             metaTxt.textContent = `Saved (${stamped.timestamp}) · SHA-256: ${upData.sha256_hash.slice(0, 12)}...`;
           }
@@ -3582,20 +3687,11 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   if (shareBtn) {
-    shareBtn.addEventListener("click", async () => {
-      if (!latestEvidenceBlob || latestEvidenceDeliveryId !== currentGRNId || typeof navigator.share !== "function") return;
-      const file = new File([latestEvidenceBlob], latestEvidenceFilename, { type: "image/jpeg" });
-      try {
-        await navigator.share({ files: [file], text: _buildWhatsAppSummaryText() });
-      } catch (e) {}
-    });
+    shareBtn.addEventListener("click", _shareDiscrepancyOnWhatsApp);
   }
 
   if (waTextBtn) {
-    waTextBtn.addEventListener("click", () => {
-      const text = encodeURIComponent(_buildWhatsAppSummaryText());
-      window.open(`https://wa.me/?text=${text}`, "_blank", "noopener");
-    });
+    waTextBtn.addEventListener("click", _shareDiscrepancyOnWhatsApp);
   }
 
   document.getElementById("btn-export-erp-current")?.addEventListener("click", () => {
@@ -3662,6 +3758,9 @@ document.addEventListener("DOMContentLoaded", () => {
         currentSessionId = null;
         currentGRNId = null;
         isSessionCompleted = false;
+        lastCommittedGRN = null;
+        lastEvidencePhotoFile = null;
+        lastEvidenceSha256 = null;
         _knownSuppliersCache = [];
         _traceLastTurn = null;
         if (typeof resetInspectionSheet === "function") resetInspectionSheet();
@@ -3897,6 +3996,9 @@ async function _ensureKnownSuppliersLoaded() {
 function resetInspectionSheet() {
   _inspectionDraftGen += 1;
   _activeLabelScanPromise = null;
+  lastCommittedGRN = null;
+  lastEvidencePhotoFile = null;
+  lastEvidenceSha256 = null;
   Object.assign(_inspectionSheetState, {
     active: false,
     mode: "receive",
@@ -4101,12 +4203,7 @@ function renderLiveInspectionSheet() {
     currentGRNId = s.grnId || currentGRNId;
     openInAppCamera("evidence");
   });
-  sheet.querySelector(".copilot-wa-btn")?.addEventListener("click", () => {
-    const grnId = s.grnId || currentGRNId;
-    const verifyLine = grnId ? `\nVerify & Respond: ${window.location.origin}/verify/${encodeURIComponent(grnId)}` : "";
-    const txt = encodeURIComponent(`SDTC Discrepancy Memo ${s.grnNumber || ""}\nSupplier: ${s.supplierName || ""}\nDisputed: ₹${disputedAmt.toFixed(2)}${verifyLine}`);
-    window.open(`https://wa.me/?text=${txt}`, "_blank", "noopener");
-  });
+  sheet.querySelector(".copilot-wa-btn")?.addEventListener("click", _shareDiscrepancyOnWhatsApp);
   sheet.querySelector(".copilot-export-btn")?.addEventListener("click", () => {
     if (s.grnId) exportGRNPackage(s.grnId, s.grnNumber || s.grnId);
   });
@@ -4210,6 +4307,11 @@ function renderCopilotResponse(data, turnId = null) {
 
   if (data.ui_command === "show_reconciliation_card" && data.card_data) {
     const c = data.card_data;
+    if (_inspectionSheetState.grnId) {
+      lastCommittedGRN = null;
+      lastEvidencePhotoFile = null;
+      lastEvidenceSha256 = null;
+    }
     Object.assign(_inspectionSheetState, {
       active: true,
       mode: "receive",
@@ -4237,6 +4339,22 @@ function renderCopilotResponse(data, turnId = null) {
     _inspectionDraftGen += 1;
     _activeLabelScanPromise = null;
     const c = data.card_data;
+    const committedId = c.grn_id || currentGRNId;
+    if (committedId) currentGRNId = committedId;
+    lastCommittedGRN = {
+      grn_id: committedId,
+      grn_number: c.grn_number || "GRN",
+      supplier_name: c.supplier_name || _inspectionSheetState.supplierName || "Supplier",
+      invoice_ref: c.invoice_number || _inspectionSheetState.invoiceNumber || c.grn_number || committedId,
+      disputed_value: Number(c.total_discrepancy_value ?? _inspectionSheetState.discrepancyCost ?? 0),
+      received_qty: Number(c.received_qty ?? _inspectionSheetState.receivedQty ?? 0),
+      missing_qty: Number(c.missing_qty ?? _inspectionSheetState.missingQty ?? 0),
+      damaged_qty: Number(c.damaged_qty ?? _inspectionSheetState.damagedQty ?? 0),
+      item_name: c.item_name || _inspectionSheetState.itemName || "Goods",
+      shortage_summary: c.shortage_summary || "",
+      evidence_sha256: lastEvidenceSha256 || null,
+      verify_url: c.verify_url || (committedId ? `/verify/${committedId}` : null),
+    };
     Object.assign(_inspectionSheetState, {
       active: true,
       mode: "receive",

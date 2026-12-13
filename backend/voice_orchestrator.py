@@ -394,7 +394,7 @@ async def _call_groq_orchestrator(
     sess: Dict[str, Any],
     known_suppliers: List[Dict[str, str]],
     ui_context: Optional[Dict[str, Any]] = None,
-    timeout_seconds: float = 8.0,
+    timeout_seconds: float = 2.5,
 ) -> Optional[Dict[str, Any]]:
     api_key = get_groq_api_key()
     if not api_key or not transcript.strip():
@@ -581,12 +581,18 @@ def _persist_active_preview(db: Session, sess: Dict[str, Any]) -> Dict[str, Any]
         "saved": True,
         "grn_id": grn.id,
         "grn_number": grn.grn_number,
+        "invoice_number": preview.get("invoice_number") or grn.grn_number,
         "supplier_id": supp.id,
         "supplier_name": supp.name,
         "status": grn.status,
         "dispute_status": grn.dispute_status,
         "total_accepted_value": grn.total_accepted_value,
         "total_discrepancy_value": grn.total_discrepancy_value,
+        "received_qty": preview.get("received_qty"),
+        "missing_qty": preview.get("missing_qty"),
+        "damaged_qty": preview.get("damaged_qty"),
+        "shortage_summary": preview.get("remarks") or "",
+        "verify_url": f"/verify/{grn.id}",
         "claim_type": grn.claim_type,
         "batch_code": grn.batch_code,
         "expiry_date": grn.expiry_date,
