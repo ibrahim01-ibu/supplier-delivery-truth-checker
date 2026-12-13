@@ -282,14 +282,12 @@ def health_check():
     }
 
 
-@app.post("/api/admin/reset-demo")
-def reset_demo_data(request: Request, db: Session = Depends(get_db)):
-    """Clear transactional tables and re-seed deterministic demo records in one atomic transaction."""
-    if os.getenv("ALLOW_DEMO_RESET", "true").strip().lower() in ("false", "0", "no"):
-        raise HTTPException(status_code=403, detail="Demo reset is disabled in this environment")
-    if request.headers.get("X-Demo-Reset", "").strip().lower() != "confirm":
-        raise HTTPException(status_code=403, detail="Missing X-Demo-Reset confirmation header")
+def _reset_demo_state(db: Session) -> Dict[str, Any]:
+    """Clear transactional tables and re-seed deterministic demo records in one transaction.
 
+    Idempotent on both SQLite and Postgres: delete-then-seed always converges on the
+    same suppliers, sample open invoice (INV-KE-408) and Kumar Electricals open claims.
+    """
     for model in (
         EvidencePhoto,
         GRNItem,
@@ -302,10 +300,17 @@ def reset_demo_data(request: Request, db: Session = Depends(get_db)):
         VoiceAuditLog,
     ):
         db.query(model).delete(synchronize_session=False)
+    db.flush()
 
     seeded = seed_demo_data_if_empty(SessionLocal, db_session=db)
     suppliers_count = db.query(Supplier).count()
     grns_count = db.query(GoodsReceivedNote).count()
+    invoices_count = db.query(SupplierInvoice).count()
+    open_claims = (
+        db.query(GoodsReceivedNote)
+        .filter(GoodsReceivedNote.dispute_status == "OPEN")
+        .count()
+    )
     if not seeded or suppliers_count == 0 or grns_count == 0:
         db.rollback()
         raise HTTPException(
@@ -313,6 +318,7 @@ def reset_demo_data(request: Request, db: Session = Depends(get_db)):
             detail="Demo reset rolled back because demo seeding failed. Check server logs.",
         )
 
+    # Bytes/rows are committed here; only in-memory voice state is cleared afterwards.
     ACTIVE_SESSIONS.clear()
     PROCESSED_SEQUENCES.clear()
     COMPLETED_SESSION_RESPONSES.clear()
@@ -323,8 +329,32 @@ def reset_demo_data(request: Request, db: Session = Depends(get_db)):
         "seeded": seeded,
         "suppliers": suppliers_count,
         "grns": grns_count,
+        "invoices": invoices_count,
+        "open_claims": open_claims,
         "message": f"Demo data reset cleanly ({suppliers_count} suppliers, {grns_count} deliveries restored).",
     }
+
+
+def _demo_reset_disabled() -> bool:
+    return os.getenv("ALLOW_DEMO_RESET", "true").strip().lower() in ("false", "0", "no")
+
+
+@app.post("/api/demo/reset")
+def reset_demo_data_v2(db: Session = Depends(get_db)):
+    """Discreet 1-tap demo reset used by the Settings screen (single client-side confirm)."""
+    if _demo_reset_disabled():
+        raise HTTPException(status_code=403, detail="Demo reset is disabled in this environment")
+    return _reset_demo_state(db)
+
+
+@app.post("/api/admin/reset-demo")
+def reset_demo_data(request: Request, db: Session = Depends(get_db)):
+    """Guarded legacy reset endpoint (kept for CI/operator use)."""
+    if _demo_reset_disabled():
+        raise HTTPException(status_code=403, detail="Demo reset is disabled in this environment")
+    if request.headers.get("X-Demo-Reset", "").strip().lower() != "confirm":
+        raise HTTPException(status_code=403, detail="Missing X-Demo-Reset confirmation header")
+    return _reset_demo_state(db)
 
 @app.get("/api/suppliers")
 def list_suppliers(db: Session = Depends(get_db)):
@@ -2026,6 +2056,8 @@ def _attach_telemetry(
         "total_ms": total_val,
         "asr_provider_used": provider_used,
     }
+    result["asr_tier"] = provider_used or result.get("asr_tier") or "text"
+    result["financial_math"] = "python_deterministic"
 
 
 @app.post("/api/copilot/turn")
@@ -2045,6 +2077,8 @@ async def copilot_turn_endpoint(data: CopilotTurnRequest, request: Request, db: 
     )
     total_ms = (time.perf_counter() - t_start) * 1000.0
     _attach_telemetry(result, stt_ms=0.0, total_ms=total_ms, provider_used="text")
+    if isinstance(result, dict) and raw_key:
+        result["turn_id"] = raw_key
     _store_idempotent_response(cache_key, result)
     return result
 
@@ -2110,6 +2144,11 @@ async def copilot_audio_endpoint(request: Request, db: Session = Depends(get_db)
             "transcript": "",
             "empty_asr": True,
             "asr_provider_used": provider_used,
+            "lang_mode": (COPILOT_SESSIONS.get(str(session_id)) or {}).get("lang_mode") or "en",
+            "draft_generation": int((COPILOT_SESSIONS.get(str(session_id)) or {}).get("draft_generation", 0) or 0),
+            "nlu_path": "deterministic",
+            "turn_id": raw_turn_id or "",
+            "financial_math": "python_deterministic",
             "action": "ASK_CLARIFICATION",
             "reply_text": "Satham kekkala, marupadiyum sollunga?",
             "ui_command": "none",
@@ -2132,6 +2171,8 @@ async def copilot_audio_endpoint(request: Request, db: Session = Depends(get_db)
     total_ms = (time.perf_counter() - t_start) * 1000.0
     if isinstance(result, dict):
         result["asr_provider_used"] = provider_used
+        if raw_turn_id:
+            result["turn_id"] = raw_turn_id
     _attach_telemetry(result, stt_ms=stt_ms, total_ms=total_ms, provider_used=provider_used)
     _store_idempotent_response(cache_key, result)
     return result
